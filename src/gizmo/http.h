@@ -6,17 +6,15 @@
 
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
+#include "request_body.h"
 
 namespace gizmo {
-	// Largest accepted request body (every gizmo API payload is well under 1 KB)
-	constexpr size_t MAX_REQUEST_BODY_SIZE = 2048;
-
 	// Progress of a request body that arrives in chunks
 	enum class RequestBodyState : uint8_t {
 		InProgress,
 		Ready,
 		Error,
-		TooLarge,
+		TooLarge, // Bigger than any valid payload, longer than the request announced, or sent without its length
 		Ignored, // A later chunk of a body that was already rejected (its error response was already sent)
 	};
 
@@ -53,6 +51,9 @@ namespace gizmo {
 
 	// Read a JSON object body in a body handler: true once it's parsed, false while waiting or after an error response was sent
 	bool readJsonBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total, JsonDocument &doc);
+
+	// Answer a request whose body never reached the body handler: a missing one, or one sent as a form (the request handler of every route that reads a JSON body: without it, the web server answers a 501 that isn't JSON)
+	void handleMissingBody(AsyncWebServerRequest *request);
 }
 
 #endif

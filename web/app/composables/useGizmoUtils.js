@@ -45,13 +45,17 @@ const translateErrorId = errorId => {
     return translationKey ? translate(translationKey) : '';
 };
 
+// Check if an error comes from the request itself: no answer, a timeout, or an error status (its message is written for developers, in English: '[POST] "/api/connect": <no response> Failed to fetch')
+export const isRequestError = error => error?.name === 'FetchError';
+
 // Handle backend errors with a shared message strategy
 export const handleBackendErrors = ({ error, defaultMessage = '', showDialog = false }) => {
     const backendErrorPayload = error?.response?._data || error?.data || error?.response?.data || null;
     const backendErrorMessage = backendErrorPayload?.errorMessage || '';
     const backendErrorTranslated = translateErrorId(backendErrorPayload?.errorId);
     const runtimeErrorMessage = error instanceof Error ? error.message : '';
-    const resolvedMessage = backendErrorTranslated || backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
+    const readableErrorMessage = isRequestError(error) ? '' : runtimeErrorMessage; // The app's own errors are already translated
+    const resolvedMessage = backendErrorTranslated || backendErrorMessage || readableErrorMessage || defaultMessage || translate('gizmo.common.genericError');
     const resolvedLogMessage = backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
 
     // Show a user-friendly error dialog if requested

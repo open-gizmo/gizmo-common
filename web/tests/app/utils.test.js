@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerEndpoint } from '@nuxt/test-utils/runtime';
+import { FetchError } from 'ofetch';
 import { fetchEsp, getDevice, getNetworks, readData } from '~/composables/useGizmoApi.js';
 import { handleBackendErrors, splitUptime } from '~/composables/useGizmoUtils.js';
 
@@ -53,6 +54,20 @@ describe('handleBackendErrors', () => {
         handleBackendErrors({ error: { data: { errorId: null, errorMessage: 'Device busy' } }, showDialog: true });
         handleBackendErrors({ error: {}, defaultMessage: 'Could not save', showDialog: true });
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Device busy', 'Could not save']);
+    });
+
+    // A request that got no answer used to show the developer message of the library ('[GET] "/api/visits": <no response> Failed to fetch')
+    it('shows the default message for a request without an answer', () => {
+        const error = new FetchError('[POST] "/api/connect": <no response> Failed to fetch');
+        handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
+        handleBackendErrors({ error, showDialog: true });
+        expect(dialogs.map(dialog => dialog.message)).toEqual(['Could not save', 'An error occurred']);
+    });
+
+    // The errors the app throws itself are already in the user's words
+    it('keeps the message of the errors of the app', () => {
+        handleBackendErrors({ error: new Error('The device sent an answer the app could not read.'), defaultMessage: 'Could not save', showDialog: true });
+        expect(dialogs[0].message).toBe('The device sent an answer the app could not read.');
     });
 
     // Without showDialog, the error is only logged

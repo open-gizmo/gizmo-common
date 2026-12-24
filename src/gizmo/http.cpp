@@ -136,23 +136,26 @@ namespace gizmo {
 
 	// Gather a request body that arrives in chunks
 	RequestBodyResult accumulateRequestBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-		// If it's the first chunk, allocate memory for the entire body
+		// Start over on the first chunk
 		if (index == 0) {
 			releaseRequestBody(request);
+		}
 
-			// Reject bodies larger than any valid API payload before allocating them
-			if (total > MAX_REQUEST_BODY_SIZE) {
-				return { RequestBodyState::TooLarge, nullptr, 0 };
-			}
+		// Reject a chunk that doesn't fit, before allocating or writing anything (once: the chunks after it are ignored below)
+		if (!isRequestBodyPartValid(len, index, total) && (index == 0 || request->_tempObject != nullptr)) {
+			releaseRequestBody(request);
+			return { RequestBodyState::TooLarge, nullptr, 0 };
+		}
 
-			// Allocate the body buffer
+		// Allocate memory for the entire body on the first chunk
+		if (index == 0) {
 			request->_tempObject = malloc(total + 1);
 			if (request->_tempObject == nullptr) {
 				return { RequestBodyState::Error, nullptr, 0 };
 			}
 		}
 
-		// If the first chunk was rejected, ignore the rest of the body (the error response was already sent)
+		// If a chunk was rejected, ignore the rest of the body (the error response was already sent)
 		if (request->_tempObject == nullptr) {
 			return { RequestBodyState::Ignored, nullptr, 0 };
 		}
@@ -195,7 +198,7 @@ namespace gizmo {
 
 		// If the body is too large, send error response
 		if (body.state == RequestBodyState::TooLarge) {
-			sendErrorResponse(request, 413, "request_body_too_large", "Request body too large");
+			sendErrorResponse(request, 413, "request_body_too_large", "Request body too large, or sent without its length");
 			return false;
 		}
 
@@ -223,6 +226,19 @@ namespace gizmo {
 
 		// Body ready
 		return true;
+	}
+
+	// Answer a request whose body never reached the body handler
+	void handleMissingBody(AsyncWebServerRequest *request) {
+		// Leave the requests the body handler already answered
+		if (request->getResponse() != nullptr) {
+			return;
+		}
+
+		// Send the error in the format of every other answer
+		if (ensureCorsAllowed(request)) {
+			sendErrorResponse(request, 400, "invalid_json", "The request needs a JSON body");
+		}
 	}
 }
 
