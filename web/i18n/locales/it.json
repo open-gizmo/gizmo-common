@@ -29,7 +29,7 @@
             "wifiWrongCredentials": "Le credenziali Wi-Fi sono errate oppure la rete non è disponibile.",
             "wifiUnknownStatus": "Il dispositivo ha restituito uno stato di connessione Wi-Fi sconosciuto.",
             "wifiTimeout": "Il dispositivo non ha completato la connessione Wi-Fi in tempo.",
-            "wifiDeviceLost": "L'app ha perso il dispositivo mentre si collegava. Se il suo hotspot è sparito, ha funzionato: collega questo telefono alla stessa rete e apri il dispositivo da lì. Altrimenti, collegati di nuovo al suo hotspot e riprova.",
+            "wifiDeviceLost": "L'app ha perso il contatto con il dispositivo durante la connessione. Aspetta due minuti: se il suo hotspot non c'è più, ha funzionato, quindi collega questo telefono alla stessa rete e apri il dispositivo da lì. Se l'hotspot c'è ancora, collegati di nuovo e riprova.",
             "wifiFailed": "Connessione al Wi-Fi non riuscita",
             "wifiConnectError": "Si è verificato un errore durante la connessione alla rete Wi-Fi",
             "backendErrors": {

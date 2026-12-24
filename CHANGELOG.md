@@ -6,7 +6,7 @@ What changed in each release. New notes go under **Unreleased** while the work i
 
 - **Security fix, update every gadget:** the size of a request body is now checked at every step, not only against the length the request announces. A malformed request could corrupt the memory of the device and crash it. A body sent without its length (`Transfer-Encoding: chunked`) now gets `request_body_too_large`. Gadgets have nothing to change besides the version.
 - Wi-Fi setup: the page keeps asking for the result when the device doesn't answer for a while (its hotspot changes channel while it connects, so the phone can drop off). The first lost request used to end the setup with an error, even when the device had connected. After a minute without the device, it explains how to tell if it worked.
-- Wi-Fi setup: a wrong password can't read as a success anymore when the device has already gone back to its saved network.
+- Wi-Fi setup: a wrong password for a new network doesn't read as a success anymore when the device has already gone back to its saved one.
 - Wi-Fi setup: the hotspot stays on for 3 seconds after the result, so the phone gets the answer before it closes.
 - Wi-Fi list: a network with several access points (a mesh, a repeater) is listed once, with its strongest signal. A scan that fails, or can't start while the device connects, keeps the networks already found.
 - Web layer: a request that gets no answer shows the message of the action that failed (or the generic one), not the technical one of the browser ("[POST] ... <no response> Failed to fetch").
