@@ -8,6 +8,25 @@ namespace {
 		connection.attemptStartedAt = inputs.now;
 		actions.startAttempt = true;
 	}
+
+	// Check whether the setup hotspot can close, while connected: a moment after the setup page got its answer, or once the Wi-Fi has been back for a while
+	bool canCloseAccessPoint(gizmo::WifiConnection &connection, const gizmo::WifiConnectionInputs &inputs) {
+		// Nothing to close (an answer to a page of the local network must not close the next hotspot)
+		if (!inputs.isAccessPointOn) {
+			connection.isAccessPointClosing = false;
+			return false;
+		}
+
+		// Remember when the setup page got its first answer
+		if (inputs.isSetupAnswered && !connection.isAccessPointClosing) {
+			connection.isAccessPointClosing = true;
+			connection.accessPointClosingSince = inputs.now;
+		}
+
+		// Wait for the answer to reach the phone, or for the Wi-Fi to prove stable
+		const bool isAnswerDelivered = connection.isAccessPointClosing && inputs.now - connection.accessPointClosingSince >= gizmo::SETUP_ANSWER_DELAY_MS;
+		return isAnswerDelivered || inputs.now - connection.connectedSince >= gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS;
+	}
 }
 
 namespace gizmo {
@@ -18,6 +37,7 @@ namespace gizmo {
 		// Start an attempt requested from the web app right away, even if already connected
 		if (inputs.isAttemptRequested) {
 			actions.stopMdns = true;
+			connection.isAccessPointClosing = false;
 			connection.retryDelay = 0;
 			beginAttempt(connection, inputs, actions);
 			return actions;
@@ -44,16 +64,15 @@ namespace gizmo {
 			connection.isAttemptWithNewCredentials = false;
 			connection.retryDelay = 0; // Try again right away if the link drops
 
-			// Turn the setup hotspot off once Wi-Fi has been back for a while
-			if (inputs.isAccessPointOn && !inputs.isAccessPointShutdownRequested && inputs.now - connection.connectedSince >= ACCESS_POINT_SHUTDOWN_DELAY_MS) {
-				actions.requestAccessPointShutdown = true;
-			}
+			// Turn the setup hotspot off once it's not needed anymore, and answer on the mDNS name
+			actions.stopAccessPoint = canCloseAccessPoint(connection, inputs);
 			actions.startMdns = true;
 			return actions;
 		}
 
-		// Not connected
+		// Not connected: the setup hotspot is needed again
 		actions.stopMdns = true;
+		connection.isAccessPointClosing = false;
 
 		// Poll the current attempt until it succeeds or times out (the elapsed time stays right across a millis() rollover)
 		if (isWifiAttemptInProgress(connection)) {
@@ -72,8 +91,8 @@ namespace gizmo {
 		// The link dropped
 		connection.phase = WifiConnectionPhase::Idle;
 
-		// Retry the saved network when it's time, keeping the hotspot available meanwhile
-		if (inputs.hasSavedCredentials && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
+		// Retry the saved network when it's time and no scan is on, keeping the hotspot available meanwhile
+		if (inputs.hasSavedCredentials && !inputs.isScanPending && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
 			beginAttempt(connection, inputs, actions);
 			return actions;
 		}

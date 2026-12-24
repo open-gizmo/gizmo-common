@@ -26,9 +26,11 @@
         },
         "api": {
             "invalidResponse": "Il dispositivo ha inviato una risposta che l'app non riesce a leggere.",
+            "noAnswer": "Il dispositivo non risponde. Controlla che sia acceso e sulla tua stessa rete, poi riprova.",
             "wifiWrongCredentials": "Le credenziali Wi-Fi sono errate oppure la rete non è disponibile.",
             "wifiUnknownStatus": "Il dispositivo ha restituito uno stato di connessione Wi-Fi sconosciuto.",
             "wifiTimeout": "Il dispositivo non ha completato la connessione Wi-Fi in tempo.",
+            "wifiNoAnswer": "Il dispositivo ha smesso di rispondere, quindi probabilmente è già sulla nuova rete: connettiti a quella rete per trovarlo. Se il suo hotspot di configurazione è ancora aperto, connettiti all'hotspot e riprova.",
             "wifiFailed": "Connessione al Wi-Fi non riuscita",
             "wifiConnectError": "Si è verificato un errore durante la connessione alla rete Wi-Fi",
             "backendErrors": {

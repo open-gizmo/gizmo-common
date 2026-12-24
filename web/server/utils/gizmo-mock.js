@@ -34,7 +34,8 @@ const createState = () => ({
     savedSsid: 'BrumaLab WiFi',
     isAccessPointActive: false, // The setup hotspot is only open while the device has no working network
     isForgetFailing: false, // Makes "forget network" fail like a device that can't write its flash (for tests)
-    hasScanned: false, // The first scan after boot comes back empty, like on the device
+    networks: [], // Networks found by the last scan (none after boot, like on the device)
+    scanPollsRemaining: 0, // Polls before the scan under way is done (0 when no scan is on)
     pendingConnection: null,
     isFallbackPending: false, // A failed attempt goes back to the saved network on a later poll
     connectionStatus: wifiStatus.CONNECTED
@@ -61,14 +62,18 @@ export const resetGizmoMockState = () => {
     delete globalThis.__gizmoMockState;
 };
 
-// Return the networks found by the scan (empty on the first call, while the device is still scanning)
-export const scanNetworks = state => {
-    if (!state.hasScanned) {
-        state.hasScanned = true;
-        return [];
+// Start a scan, or with isWaiting only see how the one under way is going, and return the networks found so far like the firmware
+export const scanNetworks = ({ state, isWaiting = false }) => {
+    if (!isWaiting && !state.scanPollsRemaining) {
+        // Start a scan (one that is already on counts as the one asked)
+        state.scanPollsRemaining = 2;
+    } else if (state.scanPollsRemaining > 0) {
+        // Move the scan on, up to its results
+        state.scanPollsRemaining -= 1;
+        if (!state.scanPollsRemaining) state.networks = scannedNetworks();
     }
 
-    return scannedNetworks();
+    return { isScanning: state.scanPollsRemaining > 0, networks: state.networks };
 };
 
 // Length of a string in bytes, like strlen() on the device
@@ -223,7 +228,8 @@ export const restartMockDevice = state => {
     state.startedAt = Date.now();
     state.pendingConnection = null;
     state.isFallbackPending = false;
-    state.hasScanned = false;
+    state.networks = [];
+    state.scanPollsRemaining = 0;
     state.connectionStatus = state.savedSsid ? wifiStatus.CONNECTED : wifiStatus.DISCONNECTED;
     state.isAccessPointActive = !state.savedSsid;
 };

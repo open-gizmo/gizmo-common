@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import Cancel01Icon from '@hugeicons/core-free-icons/Cancel01Icon';
 import CheckmarkCircle02Icon from '@hugeicons/core-free-icons/CheckmarkCircle02Icon';
 import LockIcon from '@hugeicons/core-free-icons/LockIcon';
@@ -16,7 +16,7 @@ import { ListGroup, ListRow } from '@brumaombra/ui-vintage/list';
 import { showMessageDialog } from '@brumaombra/ui-vintage/message-dialog';
 import { ResponsiveDialog } from '@brumaombra/ui-vintage/responsive-dialog';
 import { connectToWiFi, getNetworks } from '../../composables/useGizmoApi.js';
-import { useGizmoStore } from '../../composables/useGizmoStore.js';
+import { loadGizmoDevice, useGizmoStore } from '../../composables/useGizmoStore.js';
 import { handleBackendErrors } from '../../composables/useGizmoUtils.js';
 
 // Props: the copy of the confirmation (the setup hotspot page says the hotspot closes)
@@ -25,7 +25,6 @@ const props = defineProps({
     confirmMessageKey: { type: String, required: true }
 });
 
-const AUTO_RETRY_DELAY = 3000; // Time the device needs to finish its first scan
 const { t } = useI18n();
 const gizmoStore = useGizmoStore();
 const selectedNetwork = ref(null);
@@ -39,7 +38,7 @@ const networks = computed(() => {
     return [...scannedNetworks].sort((first, second) => second.quality - first.quality);
 });
 
-// Refresh the list of networks found by the device
+// Refresh the list of networks found by the device (once its scan is done)
 const scanNetworks = async () => {
     isLoading.value = true;
 
@@ -60,31 +59,15 @@ const handleRefreshPress = async () => {
     }
 };
 
-// Scan without an error dialog (the user didn't ask for it, and can still scan again)
-const scanNetworksQuietly = async () => {
+// Scan when the page opens, if no network is known yet (without an error dialog: the user didn't ask for it, and can still scan again)
+onMounted(async () => {
+    if (networks.value.length) return;
+
     try {
         await scanNetworks();
     } catch (error) {
         console.warn('Automatic Wi-Fi scan failed', error);
     }
-};
-
-// Scan when the page opens, then once more by itself if the list is still empty (the first scan after boot comes back empty while the device is still scanning)
-let autoRetryTimer = null;
-let isUnmounted = false;
-onMounted(async () => {
-    // Scan right away if no network is known yet
-    if (!networks.value.length) await scanNetworksQuietly();
-
-    // Try once more after a few seconds, unless the page was left meanwhile
-    if (networks.value.length || isUnmounted) return;
-    autoRetryTimer = setTimeout(scanNetworksQuietly, AUTO_RETRY_DELAY);
-});
-
-// Stop the retry when leaving the page
-onBeforeUnmount(() => {
-    isUnmounted = true;
-    clearTimeout(autoRetryTimer);
 });
 
 // Send the credentials to the device and wait for the result
@@ -94,7 +77,15 @@ const connectDeviceToWiFi = async () => {
     try {
         setBusy(true);
         const result = await connectToWiFi(ssid, password.value);
-        gizmoStore.value.device = { ...gizmoStore.value.device, ssid: result.ssid || ssid };
+
+        // Show the new network on the pages that read the device (or read its details, if they are still missing)
+        if (gizmoStore.value.device) {
+            gizmoStore.value.device.ssid = result.ssid || ssid;
+        } else {
+            loadGizmoDevice().catch(() => {});
+        }
+
+        // Tell the user where to find the device
         showMessageDialog({
             type: 'success',
             icon: CheckmarkCircle02Icon,

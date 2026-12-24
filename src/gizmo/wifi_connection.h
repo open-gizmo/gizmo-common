@@ -9,6 +9,7 @@ namespace gizmo {
 	constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 12500; // How long an attempt may take before it counts as failed
 	constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000; // Wait after a failed attempt before trying the saved network again
 	constexpr uint32_t ACCESS_POINT_SHUTDOWN_DELAY_MS = 120000; // Keep the hotspot for 2 minutes after reconnecting (so a phone in the setup flow sees the result)
+	constexpr uint32_t SETUP_ANSWER_DELAY_MS = 5000; // Keep the hotspot for 5 seconds after telling the setup page that the connection works (so the answer reaches the phone, or its next poll does)
 
 	// Wi-Fi connection status (the values are part of the web API)
 	enum class WifiStatus : uint8_t {
@@ -33,6 +34,8 @@ namespace gizmo {
 		uint32_t retryWaitStartedAt = 0; // When the wait before the next attempt started
 		uint32_t retryDelay = 0; // How long to wait before the next attempt (0 = try now)
 		uint32_t connectedSince = 0;
+		bool isAccessPointClosing = false; // The setup page was told that the connection works: the hotspot closes a moment later
+		uint32_t accessPointClosingSince = 0;
 	};
 
 	// What the Wi-Fi reports on this loop iteration
@@ -43,7 +46,8 @@ namespace gizmo {
 		bool hasNewCredentials; // Credentials from the web app are waiting to be tried or saved
 		bool hasSavedCredentials;
 		bool isAccessPointOn;
-		bool isAccessPointShutdownRequested;
+		bool isSetupAnswered; // The setup page was just told that the connection works
+		bool isScanPending; // A network scan is waiting or running (an attempt would cut it off)
 	};
 
 	// What the Wi-Fi code must do after a step, in this order
@@ -53,7 +57,7 @@ namespace gizmo {
 		bool saveNewCredentials = false; // The new credentials worked: save them
 		bool startAttempt = false; // Connect with the new credentials if any, otherwise the saved ones
 		bool startAccessPoint = false;
-		bool requestAccessPointShutdown = false; // The Wi-Fi has been back long enough to close the setup hotspot
+		bool stopAccessPoint = false; // The setup is over, or the Wi-Fi has been back long enough: close the setup hotspot (asked again on every step until it's off)
 		bool startMdns = false;
 		bool hasConnected = false; // An attempt just worked
 		bool hasFailed = false; // An attempt just timed out: disconnect it

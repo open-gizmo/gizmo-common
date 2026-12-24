@@ -45,13 +45,17 @@ const translateErrorId = errorId => {
     return translationKey ? translate(translationKey) : '';
 };
 
+// Whether a request got no answer from the device (no connection, or none in time), unlike an error the device sent
+const isUnanswered = error => error?.name === 'FetchError' && !error.response;
+
 // Handle backend errors with a shared message strategy
 export const handleBackendErrors = ({ error, defaultMessage = '', showDialog = false }) => {
     const backendErrorPayload = error?.response?._data || error?.data || error?.response?.data || null;
     const backendErrorMessage = backendErrorPayload?.errorMessage || '';
     const backendErrorTranslated = translateErrorId(backendErrorPayload?.errorId);
     const runtimeErrorMessage = error instanceof Error ? error.message : '';
-    const resolvedMessage = backendErrorTranslated || backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
+    const unansweredMessage = isUnanswered(error) ? translate('gizmo.api.noAnswer') : ''; // Instead of the technical message of the request
+    const resolvedMessage = backendErrorTranslated || backendErrorMessage || unansweredMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
     const resolvedLogMessage = backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
 
     // Show a user-friendly error dialog if requested

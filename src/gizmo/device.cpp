@@ -3,9 +3,11 @@
 #ifdef ARDUINO
 
 #include <WiFi.h>
+#include <esp_timer.h>
 
 #include "http.h"
 #include "log.h"
+#include "wifi_scan.h"
 #include "wifi_setup.h"
 
 namespace {
@@ -71,17 +73,6 @@ namespace {
 	unsigned long restartScheduledAt = 0;
 	portMUX_TYPE restartMux = portMUX_INITIALIZER_UNLOCKED;
 
-	// Turn an RSSI into a signal quality from 0 to 100 (-100 dBm or less is 0, -50 dBm or more is 100)
-	int getSignalQuality(int rssi) {
-		if (rssi <= -100) {
-			return 0;
-		}
-		if (rssi >= -50) {
-			return 100;
-		}
-		return 2 * (rssi + 100);
-	}
-
 	// Build the device details
 	JsonDocument buildDeviceData() {
 		JsonDocument doc;
@@ -89,7 +80,7 @@ namespace {
 		// Add the project details and the health of the device
 		doc["name"] = deviceInfo.name;
 		doc["version"] = deviceInfo.version;
-		doc["uptimeSeconds"] = millis() / 1000;
+		doc["uptimeSeconds"] = esp_timer_get_time() / 1000000; // 64-bit, unlike millis(), which starts again from 0 after 49 days
 		doc["freeHeap"] = ESP.getFreeHeap();
 
 		// Add the saved network and the hotspot state
@@ -101,8 +92,8 @@ namespace {
 		// Add the address and the signal, once connected
 		if (gizmo::isWifiConnected()) {
 			doc["ip"] = WiFi.localIP().toString();
-			doc["hostname"] = String(gizmo::getHostname()) + ".local"; // The mDNS name the device answers on, like /api/check-connection (not the Wi-Fi's default esp32-XXXXXX name)
-			doc["signalQuality"] = getSignalQuality(WiFi.RSSI());
+			doc["hostname"] = gizmo::getActiveHostname() + ".local"; // The mDNS name the device answers on, like /api/check-connection (not the Wi-Fi's default esp32-XXXXXX name)
+			doc["signalQuality"] = gizmo::getSignalQuality(WiFi.RSSI());
 		}
 
 		// Return the built JSON document

@@ -13,9 +13,10 @@ const { default: postForgetWifi } = await import('../../server/api/forget-wifi/i
 const { buildMockHostname, configureGizmoMock, getGizmoMockState, getMockHostname, getSignalQuality, resetGizmoMockState } = await import('../../server/utils/gizmo-mock.js');
 
 // Build a real h3 request event, with a JSON body when one is given (a string is sent as it is)
-const buildEvent = (body = undefined) => {
+const buildEvent = (body = undefined, url = '/') => {
     const request = new IncomingMessage(new Socket());
     request.method = 'POST';
+    request.url = url;
     request.rawBody = Buffer.from(body === undefined ? '' : (typeof body === 'string' ? body : JSON.stringify(body)));
     return createEvent(request, new ServerResponse(request));
 };
@@ -63,13 +64,27 @@ describe('mock device responses', () => {
 
 // GET /api/networks
 describe('mock Wi-Fi scan', () => {
-    // Like gizmo-common, the scan started by the first call is not done yet
-    it('answers the first scan empty, then the networks', async () => {
-        const firstScan = await callHandler(getNetworks);
-        const secondScan = await callHandler(getNetworks);
-        expect(firstScan.response.data.networks).toEqual([]);
-        expect(secondScan.response.data.networks.length).toBeGreaterThan(0);
-        expect(secondScan.response.data.networks[0]).toEqual({ ssid: 'BrumaLab WiFi', signal: -48, quality: 100, channel: 11, secured: true });
+    // Ask for a scan, or wait for the one under way
+    const startScan = () => callHandler(getNetworks, buildEvent(undefined, '/api/networks'));
+    const pollScan = () => callHandler(getNetworks, buildEvent(undefined, '/api/networks?scan=0'));
+
+    // Like gizmo-common, the scan started by the first call is not done yet: the app polls until it is
+    it('starts a scan, then returns its networks to the polls', async () => {
+        const answers = [await startScan(), await pollScan(), await pollScan(), await pollScan()].map(({ response }) => response.data);
+        expect(answers.map(data => data.isScanning)).toEqual([true, true, false, false]);
+        expect(answers[0].networks).toEqual([]);
+        expect(answers[2].networks[0]).toEqual({ ssid: 'BrumaLab WiFi', signal: -48, quality: 100, channel: 11, secured: true });
+    });
+
+    // Waiting for a scan never starts one, and a new one keeps the networks of the last until it is done
+    it('keeps the networks of the last scan during a new one', async () => {
+        expect((await pollScan()).response.data).toEqual({ isScanning: false, networks: [] });
+        await startScan();
+        await pollScan();
+        await pollScan();
+        const { response } = await startScan();
+        expect(response.data.isScanning).toBe(true);
+        expect(response.data.networks.length).toBeGreaterThan(0);
     });
 });
 
@@ -277,7 +292,7 @@ describe('mock restart and forget network', () => {
     it('restarts about a second after answering', async () => {
         const state = getGizmoMockState();
         state.startedAt = Date.now() - 600000;
-        state.hasScanned = true;
+        state.networks = [{ ssid: 'Office Fiber' }];
 
         // Expect a success without data, and nothing changed yet
         const { statusCode, response } = await callHandler(postRestart);
@@ -285,7 +300,7 @@ describe('mock restart and forget network', () => {
         expect(response).toEqual({ errorId: null, errorMessage: null, data: null });
         expect((await callHandler(getDevice)).response.data.uptimeSeconds).toBeGreaterThanOrEqual(600);
 
-        // Expect the uptime back to zero, the network kept, and the first scan empty again
+        // Expect the uptime back to zero, the network kept, and no networks until the first scan is done
         vi.advanceTimersByTime(1000);
         const { response: deviceResponse } = await callHandler(getDevice);
         expect(deviceResponse.data.uptimeSeconds).toBe(0);

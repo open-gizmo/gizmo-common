@@ -101,7 +101,7 @@ namespace gizmo {
 
 	// Allow requests from the device's own page only, and send a 403 response otherwise
 	bool ensureCorsAllowed(AsyncWebServerRequest *request) {
-		// Refuse other origins (a browser sends Origin on every cross-site request)
+		// Refuse other origins (a browser sends Origin with every request that could change something or read the answer, not with a plain link or image)
 		if (!isAllowedCorsOrigin(request)) {
 			sendErrorResponse(request, 403, "cors_origin_not_allowed", "CORS origin not allowed");
 			return false;
@@ -136,48 +136,12 @@ namespace gizmo {
 
 	// Gather a request body that arrives in chunks
 	RequestBodyResult accumulateRequestBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-		// If it's the first chunk, allocate memory for the entire body
-		if (index == 0) {
-			releaseRequestBody(request);
-
-			// Reject bodies larger than any valid API payload before allocating them
-			if (total > MAX_REQUEST_BODY_SIZE) {
-				return { RequestBodyState::TooLarge, nullptr, 0 };
-			}
-
-			// Allocate the body buffer
-			request->_tempObject = malloc(total + 1);
-			if (request->_tempObject == nullptr) {
-				return { RequestBodyState::Error, nullptr, 0 };
-			}
-		}
-
-		// If the first chunk was rejected, ignore the rest of the body (the error response was already sent)
-		if (request->_tempObject == nullptr) {
-			return { RequestBodyState::Ignored, nullptr, 0 };
-		}
-
-		// Copy the current chunk into the allocated memory
-		memcpy(static_cast<uint8_t *>(request->_tempObject) + index, data, len);
-
-		// If still receiving data, wait for the next call
-		if (index + len != total) {
-			return { RequestBodyState::InProgress, nullptr, 0 };
-		}
-
-		// All data received, return the complete body
-		char *body = static_cast<char *>(request->_tempObject);
-		body[total] = '\0';
-		return { RequestBodyState::Ready, body, total };
+		return appendRequestBody(request->_tempObject, data, len, index, total);
 	}
 
 	// Free the memory of a gathered request body
 	void releaseRequestBody(AsyncWebServerRequest *request) {
-		if (request->_tempObject == nullptr) {
-			return;
-		}
-		free(request->_tempObject);
-		request->_tempObject = nullptr;
+		freeRequestBody(request->_tempObject);
 	}
 
 	// Read a JSON object body in a body handler: true once it's parsed, false while waiting or after an error response was sent
@@ -223,6 +187,14 @@ namespace gizmo {
 
 		// Body ready
 		return true;
+	}
+
+	// Answer a request that came without a body
+	void handleMissingBody(AsyncWebServerRequest *request) {
+		if (request->getResponse() != nullptr || !ensureCorsAllowed(request)) {
+			return;
+		}
+		sendErrorResponse(request, 400, "invalid_json", "Invalid JSON");
 	}
 }
 

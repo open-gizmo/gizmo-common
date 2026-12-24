@@ -9,12 +9,14 @@ import { loadGizmoDevice, useGizmoStore } from '../composables/useGizmoStore.js'
 const { t } = useI18n();
 const gizmoStore = useGizmoStore();
 
-// Network the device is set up for
+// Network the device is set up for ("Not connected" only once the device said so)
 const currentNetworkLabel = computed(() => {
-    return gizmoStore.value.device?.ssid || t('gizmo.wifi.notConnected');
+    const { device, isDeviceLoading, isDeviceLoadFailed } = gizmoStore.value;
+    if (device) return device.ssid || t('gizmo.wifi.notConnected');
+    return isDeviceLoadFailed && !isDeviceLoading ? t('gizmo.device.loadErrorTitle') : t('gizmo.device.loading');
 });
 
-// Read the saved network from the device when the page opens (the list of networks below does not depend on it, so a failure is not shown)
+// Read the saved network from the device when the page opens (the list of networks below does not depend on it, so a failure has no dialog)
 onMounted(() => loadGizmoDevice().catch(() => {}));
 
 // Page metadata

@@ -55,6 +55,13 @@ describe('handleBackendErrors', () => {
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Device busy', 'Could not save']);
     });
 
+    // A request without an answer used to show the technical message of the browser ("[GET] ... <no response> Failed to fetch")
+    it('says that the device is not answering', () => {
+        const error = Object.assign(new Error('[GET] "/api/device": <no response> Failed to fetch'), { name: 'FetchError' });
+        handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
+        expect(dialogs[0].message).toContain('The device isn\'t answering');
+    });
+
     // Without showDialog, the error is only logged
     it('shows no dialog unless asked', () => {
         handleBackendErrors({ error: new Error('Offline') });

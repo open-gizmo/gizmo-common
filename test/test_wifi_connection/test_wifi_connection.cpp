@@ -14,11 +14,12 @@ namespace {
 	WifiConnection connection;
 	WifiConnectionInputs inputs;
 
-	// Run one loop iteration at a time, like manageWifi (a request lasts one iteration, like takeConnectionRequest)
+	// Run one loop iteration at a time, like manageWifi (a request and an answer to the setup page last one iteration)
 	WifiConnectionActions stepAt(uint32_t now) {
 		inputs.now = now;
 		const WifiConnectionActions actions = gizmo::stepWifiConnection(connection, inputs);
 		inputs.isAttemptRequested = false;
+		inputs.isSetupAnswered = false;
 		return actions;
 	}
 
@@ -58,7 +59,7 @@ namespace {
 // Start each test from a fresh boot: no network, nothing saved, hotspot off
 void setUp() {
 	connection = WifiConnection();
-	inputs = { 0, false, false, false, false, false, false };
+	inputs = { 0, false, false, false, false, false, false, false };
 }
 
 // Nothing to clean up after each test
@@ -242,19 +243,89 @@ void test_restarts_the_attempt_on_a_new_request() {
 
 /******************************** Hotspot ********************************/
 
-// The hotspot closes once the Wi-Fi has been back for a while, and only once
+// The hotspot closes once the Wi-Fi has been back for a while
 void test_closes_the_hotspot_after_the_delay() {
 	inputs.isAccessPointOn = true;
 	connectAtBoot(2000);
-	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS - 1).requestAccessPointShutdown);
-	TEST_ASSERT_TRUE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS).requestAccessPointShutdown);
+	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS - 1).stopAccessPoint);
+	TEST_ASSERT_TRUE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS).stopAccessPoint);
 
-	// Already requested, or already off: nothing more to ask
-	inputs.isAccessPointShutdownRequested = true;
-	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 1).requestAccessPointShutdown);
-	inputs.isAccessPointShutdownRequested = false;
+	// Still on (it could not be closed): ask again, until it's off
+	TEST_ASSERT_TRUE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 1).stopAccessPoint);
 	inputs.isAccessPointOn = false;
-	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 2).requestAccessPointShutdown);
+	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 2).stopAccessPoint);
+}
+
+// The hotspot used to close before the answer of the setup page left the device, so the phone never saw that the connection worked
+void test_closes_the_hotspot_a_moment_after_the_setup_page_got_its_answer() {
+	stepAt(0);
+	inputs.isAccessPointOn = true;
+	requestAt(5000);
+	inputs.isLinkUp = true;
+	stepAt(9000);
+
+	// The page gets its answer
+	inputs.isSetupAnswered = true;
+	TEST_ASSERT_FALSE(stepAt(10000).stopAccessPoint);
+
+	// It asks again: the hotspot doesn't stay on any longer
+	inputs.isSetupAnswered = true;
+	TEST_ASSERT_FALSE(stepAt(12000).stopAccessPoint);
+	TEST_ASSERT_FALSE(stepAt(10000 + gizmo::SETUP_ANSWER_DELAY_MS - 1).stopAccessPoint);
+	TEST_ASSERT_TRUE(stepAt(10000 + gizmo::SETUP_ANSWER_DELAY_MS).stopAccessPoint);
+}
+
+// The Wi-Fi page of a device on its network gets the same answer: it used to close the next hotspot as soon as it opened, maybe weeks later
+void test_an_answer_without_a_hotspot_does_not_close_the_next_one() {
+	connectAtBoot(2000);
+	inputs.isSetupAnswered = true;
+	stepAt(5000);
+
+	// The router goes away long enough for the hotspot to open, then it comes back
+	inputs.isLinkUp = false;
+	stepAt(100000);
+	TEST_ASSERT_TRUE(stepAt(100000 + gizmo::WIFI_CONNECT_TIMEOUT_MS).startAccessPoint);
+	inputs.isAccessPointOn = true;
+	inputs.isLinkUp = true;
+	TEST_ASSERT_FALSE(stepAt(120000).stopAccessPoint);
+	TEST_ASSERT_FALSE(stepAt(120000 + gizmo::SETUP_ANSWER_DELAY_MS).stopAccessPoint);
+}
+
+// When the new network drops right after the answer, the hotspot is needed again, so it stays on
+void test_keeps_the_hotspot_when_the_link_drops_after_the_answer() {
+	inputs.isAccessPointOn = true;
+	connectAtBoot(2000);
+	inputs.isSetupAnswered = true;
+	stepAt(3000);
+	inputs.isLinkUp = false;
+	stepAt(4000);
+	inputs.isLinkUp = true;
+	stepAt(7000);
+	TEST_ASSERT_FALSE(stepAt(3000 + gizmo::SETUP_ANSWER_DELAY_MS).stopAccessPoint);
+}
+
+/******************************** Network scans ********************************/
+
+// A retry in the middle of a scan would cut it off, so it waits for the scan to end
+void test_retry_waits_for_a_scan() {
+	inputs.hasSavedCredentials = true;
+	stepAt(0);
+	stepAt(gizmo::WIFI_CONNECT_TIMEOUT_MS);
+	inputs.isScanPending = true;
+	const uint32_t retryAt = gizmo::WIFI_CONNECT_TIMEOUT_MS + gizmo::WIFI_RETRY_INTERVAL_MS;
+	const WifiConnectionActions waiting = stepAt(retryAt);
+	TEST_ASSERT_FALSE(waiting.startAttempt);
+	TEST_ASSERT_TRUE(waiting.startAccessPoint);
+
+	// The scan ends
+	inputs.isScanPending = false;
+	TEST_ASSERT_TRUE(stepAt(retryAt + 1000).startAttempt);
+}
+
+// New credentials don't wait: the user chose a network
+void test_new_credentials_do_not_wait_for_a_scan() {
+	inputs.isScanPending = true;
+	TEST_ASSERT_TRUE(requestAt(1000).startAttempt);
 }
 
 /******************************** millis() rollover ********************************/
@@ -286,6 +357,11 @@ int main() {
 	RUN_TEST(test_times_out_when_the_old_link_never_drops);
 	RUN_TEST(test_restarts_the_attempt_on_a_new_request);
 	RUN_TEST(test_closes_the_hotspot_after_the_delay);
+	RUN_TEST(test_closes_the_hotspot_a_moment_after_the_setup_page_got_its_answer);
+	RUN_TEST(test_an_answer_without_a_hotspot_does_not_close_the_next_one);
+	RUN_TEST(test_keeps_the_hotspot_when_the_link_drops_after_the_answer);
+	RUN_TEST(test_retry_waits_for_a_scan);
+	RUN_TEST(test_new_credentials_do_not_wait_for_a_scan);
 	RUN_TEST(test_times_out_across_the_millis_rollover);
 	return UNITY_END();
 }

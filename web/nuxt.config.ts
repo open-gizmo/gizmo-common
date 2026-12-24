@@ -1,3 +1,10 @@
+// Languages of the pages (the ones of the default language have no prefix in their address)
+const defaultLocale = 'en';
+const locales = [
+    { code: 'en', name: 'English', language: 'en-US', iso: 'en-US', file: 'en.json' },
+    { code: 'it', name: 'Italiano', language: 'it-IT', iso: 'it-IT', file: 'it.json' }
+];
+
 // Nuxt layer shared by the OpenGizmo web apps: the Wi-Fi pages, the device card, the dashboard layout and the mock device routes
 export default defineNuxtConfig({
     // Same source folder as the apps
@@ -21,13 +28,10 @@ export default defineNuxtConfig({
 
     // Languages of the layer: its strings live under the "gizmo" key, and are merged with the ones of the app
     i18n: {
-        defaultLocale: 'en',
+        defaultLocale,
         langDir: 'locales',
         detectBrowserLanguage: false,
-        locales: [
-            { code: 'en', name: 'English', language: 'en-US', iso: 'en-US', file: 'en.json' },
-            { code: 'it', name: 'Italiano', language: 'it-IT', iso: 'it-IT', file: 'it.json' }
-        ]
+        locales
     },
 
     vite: {
@@ -57,6 +61,20 @@ export default defineNuxtConfig({
                 '/wifi',
                 '/ap-setup'
             ]
+        }
+    },
+
+    // Put the pages of the app and of the layer in the static build in every language too (/it/wifi): the device answers "not found" to a page that isn't there, for example when it is reloaded or bookmarked
+    hooks: {
+        'nitro:config'(nitroConfig) {
+            const routes = nitroConfig.prerender?.routes || [];
+            const pages = routes.filter(route => !route.includes('.')); // Files like /404.html have one copy
+            const translatedPages = locales
+                .filter(({ code }) => code !== defaultLocale)
+                .flatMap(({ code }) => pages.map(page => `/${code}${page === '/' ? '' : page}`));
+
+            // Prerender both
+            nitroConfig.prerender = { ...nitroConfig.prerender, routes: [...new Set([...routes, ...translatedPages])] };
         }
     },
 

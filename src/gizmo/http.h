@@ -6,27 +6,9 @@
 
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
+#include "request_body.h" // The state of a request body, and its largest size
 
 namespace gizmo {
-	// Largest accepted request body (every gizmo API payload is well under 1 KB)
-	constexpr size_t MAX_REQUEST_BODY_SIZE = 2048;
-
-	// Progress of a request body that arrives in chunks
-	enum class RequestBodyState : uint8_t {
-		InProgress,
-		Ready,
-		Error,
-		TooLarge,
-		Ignored, // A later chunk of a body that was already rejected (its error response was already sent)
-	};
-
-	// The request body once it's complete
-	struct RequestBodyResult {
-		RequestBodyState state;
-		const char *data;
-		size_t length;
-	};
-
 	// Send a success response ({ errorId: null, errorMessage: null, data })
 	void sendSuccessResponse(AsyncWebServerRequest *request, uint16_t statusCode = 200, const JsonDocument *data = nullptr);
 
@@ -45,7 +27,7 @@ namespace gizmo {
 	// Answer a CORS preflight request
 	void sendCorsPreflightResponse(AsyncWebServerRequest *request, const char *allowedMethods);
 
-	// Gather a request body that arrives in chunks
+	// Gather a request body that arrives in chunks: request->_tempObject holds it as a text once it's complete, or nullptr if it was refused
 	RequestBodyResult accumulateRequestBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total);
 
 	// Free the memory of a gathered request body
@@ -53,6 +35,9 @@ namespace gizmo {
 
 	// Read a JSON object body in a body handler: true once it's parsed, false while waiting or after an error response was sent
 	bool readJsonBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total, JsonDocument &doc);
+
+	// Request handler of a route that reads its body with readJsonBody: answers a request that came without one (invalid_json), and does nothing when the body handler already answered
+	void handleMissingBody(AsyncWebServerRequest *request);
 }
 
 #endif
