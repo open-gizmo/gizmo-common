@@ -8,12 +8,16 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <mdns.h>
 #include <vector>
 
 #include "http.h"
 #include "log.h"
+#include "text.h"
+#include "wifi_scan.h"
 
 /*
 The main loop never waits inside a Wi-Fi retry loop.
@@ -23,7 +27,8 @@ and keeps the setup hotspot available while the device has no working network.
 
 namespace {
 	constexpr uint16_t DNS_PORT = 53; // DNS port for the captive portal
-	constexpr int WIFI_SCAN_FAILED_STATUS = -2;
+
+	constexpr uint32_t MDNS_NAME_INTERVAL_MS = 1000; // How often to read the mDNS name, which can change after mDNS starts
 
 	// NVS namespace and keys of the saved network (names are limited to 15 characters)
 	constexpr char STORAGE_NAMESPACE[] = "gizmo-wifi";
@@ -38,6 +43,7 @@ namespace {
 	// Status shared with the web server task
 	volatile gizmo::WifiStatus wifiStatus = gizmo::WifiStatus::Disconnected;
 	volatile bool accessPointEnabled = false;
+	std::atomic<bool> isSetupAnswered(false); // The setup page was told that the connection works, so the hotspot can close
 
 	// A network name and password
 	struct WifiCredentials {
@@ -48,6 +54,7 @@ namespace {
 	// Connection state (used by the main loop only): the connection itself is a state machine in wifi_connection.*, with its timeouts
 	struct WifiRuntimeState {
 		bool mdnsActive = false;
+		uint32_t mdnsNameReadAt = 0; // When the mDNS name was last read
 		gizmo::WifiConnection connection;
 		WifiCredentials attemptCredentials; // What the current attempt uses (newer ones can arrive from the web app meanwhile)
 	};
@@ -62,25 +69,19 @@ namespace {
 
 	// Requests of the web server for the main loop
 	gizmo::DelayedRequest connectionRequest;
-	gizmo::DelayedRequest accessPointShutdownRequest;
 	bool isScanHeld = false; // The retries of the saved network are paused, so the radio can scan
 	uint32_t scanRequestedAt = 0;
 
-	// Guards the credentials and the requests
+	// Guards the credentials, the requests and the mDNS name
 	portMUX_TYPE credentialsMux = portMUX_INITIALIZER_UNLOCKED;
+
+	// mDNS name the device answers on now, empty while mDNS is off (read by the web server task)
+	char activeHostname[MDNS_NAME_BUF_LEN] = "";
 
 	// DNS server that answers every name with the hotspot address (created on first use, so projects that don't use the Wi-Fi setup don't pay for it)
 	DNSServer *dnsServer = nullptr;
 
 	/******************************** Credentials ********************************/
-
-	// Copy a string into a fixed-size field, cutting it off safely if it is too long
-	void copyText(char *destination, const char *text, size_t length) {
-		if (length == 0) {
-			return;
-		}
-		snprintf(destination, length, "%s", text == nullptr ? "" : text);
-	}
 
 	// Load the saved network from NVS into the RAM copy
 	void loadSavedCredentials() {
@@ -121,22 +122,22 @@ namespace {
 	}
 
 	// Copy the credentials to try next: the pending ones if any, otherwise the saved ones
-	bool readCredentialsToTry(WifiCredentials &credentials) {
+	void readCredentialsToTry(WifiCredentials &credentials) {
 		portENTER_CRITICAL(&credentialsMux);
-		const bool isNew = hasPendingCredentials;
-		credentials = isNew ? pendingCredentials : savedCredentials;
+		credentials = hasPendingCredentials ? pendingCredentials : savedCredentials;
 		portEXIT_CRITICAL(&credentialsMux);
-		return isNew;
 	}
 
-	// Forget the pending credentials once their attempt is over (unless newer ones arrived meanwhile: those are still to be tried)
-	void clearPendingCredentials() {
+	// Forget the pending credentials once their attempt is over, unless newer ones arrived meanwhile (those are still to be tried): false if the network was forgotten during the attempt, so it must not be saved
+	bool finishPendingCredentials() {
 		portENTER_CRITICAL(&credentialsMux);
+		const bool isStillWanted = hasPendingCredentials;
 		if (!connectionRequest.isPending) {
 			pendingCredentials = WifiCredentials();
 			hasPendingCredentials = false;
 		}
 		portEXIT_CRITICAL(&credentialsMux);
+		return isStillWanted;
 	}
 
 	// Check and clear a connection request from the web server, once its answer had the time to leave (the time is read under the lock, so it can't be older than the request)
@@ -170,10 +171,11 @@ namespace {
 	void queueConnectionAttempt(const char *ssid, const char *password) {
 		// Hand the new credentials over to the main loop
 		portENTER_CRITICAL(&credentialsMux);
-		copyText(pendingCredentials.ssid, ssid, sizeof(pendingCredentials.ssid));
-		copyText(pendingCredentials.password, password, sizeof(pendingCredentials.password));
+		gizmo::copyString(pendingCredentials.ssid, ssid, sizeof(pendingCredentials.ssid));
+		gizmo::copyString(pendingCredentials.password, password, sizeof(pendingCredentials.password));
 		hasPendingCredentials = true;
 		gizmo::requestLater(connectionRequest, millis());
+		isScanHeld = false; // A network is picked: if it doesn't work, the device goes back to the saved one without waiting for the end of the pause
 
 		// Report the attempt as in progress right away (under the lock, so the main loop can't report an older status meanwhile)
 		wifiStatus = gizmo::WifiStatus::Connecting;
@@ -193,40 +195,6 @@ namespace {
 		portENTER_CRITICAL(&credentialsMux);
 		wifiStatus = connectionRequest.isPending ? gizmo::WifiStatus::Connecting : gizmo::getWifiConnectionStatus(wifiState.connection);
 		portEXIT_CRITICAL(&credentialsMux);
-	}
-
-	/******************************** Hotspot requests ********************************/
-
-	// Ask the main loop to close the hotspot in a moment (nothing to close while it's off)
-	void requestAccessPointShutdown() {
-		portENTER_CRITICAL(&credentialsMux);
-		if (accessPointEnabled) {
-			gizmo::requestLater(accessPointShutdownRequest, millis());
-		}
-		portEXIT_CRITICAL(&credentialsMux);
-	}
-
-	// Forget a request to close the hotspot (it's closed, or needed again)
-	void clearAccessPointShutdownRequest() {
-		portENTER_CRITICAL(&credentialsMux);
-		accessPointShutdownRequest.isPending = false;
-		portEXIT_CRITICAL(&credentialsMux);
-	}
-
-	// Check whether the hotspot is about to close
-	bool isAccessPointShutdownPending() {
-		portENTER_CRITICAL(&credentialsMux);
-		const bool isPending = accessPointShutdownRequest.isPending;
-		portEXIT_CRITICAL(&credentialsMux);
-		return isPending;
-	}
-
-	// Check whether it's time to close the hotspot (the time is read under the lock, so it can't be older than the request)
-	bool isAccessPointShutdownDue() {
-		portENTER_CRITICAL(&credentialsMux);
-		const bool isDue = gizmo::isRequestDue(accessPointShutdownRequest, millis(), gizmo::ACCESS_POINT_ANSWER_DELAY_MS);
-		portEXIT_CRITICAL(&credentialsMux);
-		return isDue;
 	}
 
 	// Pause the retries of the saved network for a while, from the last request of the networks (called from the web server task)
@@ -250,11 +218,33 @@ namespace {
 
 	/******************************** mDNS and hotspot ********************************/
 
+	// Remember the mDNS name the device answers on
+	void setActiveHostname(const char *hostname) {
+		portENTER_CRITICAL(&credentialsMux);
+		gizmo::copyString(activeHostname, hostname, sizeof(activeHostname));
+		portEXIT_CRITICAL(&credentialsMux);
+	}
+
+	// Read the mDNS name from time to time: when another device on the network has it already, mDNS adds a number to it (gizmo-camera-2)
+	void refreshActiveHostname() {
+		if (millis() - wifiState.mdnsNameReadAt < MDNS_NAME_INTERVAL_MS) {
+			return;
+		}
+		wifiState.mdnsNameReadAt = millis();
+
+		// Ask mDNS for the name (from the main loop only, which also starts and stops it)
+		char hostname[MDNS_NAME_BUF_LEN] = "";
+		if (mdns_hostname_get(hostname) == ESP_OK) {
+			setActiveHostname(hostname);
+		}
+	}
+
 	// Stop mDNS service if active
 	void stopMdns() {
 		if (!wifiState.mdnsActive) {
 			return;
 		}
+		setActiveHostname("");
 		MDNS.end();
 		wifiState.mdnsActive = false;
 		gizmo::printLogln("mDNS stopped");
@@ -268,8 +258,9 @@ namespace {
 			return;
 		}
 
-		// Don't start mDNS if it's already active
+		// If mDNS is already active, only check its name
 		if (wifiState.mdnsActive) {
+			refreshActiveHostname();
 			return;
 		}
 
@@ -288,9 +279,6 @@ namespace {
 	// Turn the setup hotspot on, with a DNS server for the captive portal
 	bool startAccessPoint() {
 		stopMdns();
-
-		// The hotspot is needed (again), so an earlier request to close it no longer counts
-		clearAccessPointShutdownRequest();
 
 		// If the hotspot is already on, nothing to do
 		if (accessPointEnabled) {
@@ -313,25 +301,14 @@ namespace {
 		return true;
 	}
 
-	// Turn the setup hotspot off a moment after it was requested (closing it right away could cut off the answer to the setup page)
-	void manageAccessPointShutdown() {
-		if (!accessPointEnabled || !isAccessPointShutdownDue()) {
-			return;
-		}
-
-		// Keep it if the Wi-Fi dropped again meanwhile
-		if (WiFi.status() != WL_CONNECTED) {
-			clearAccessPointShutdownRequest();
-			return;
-		}
-
-		// Stop the DNS server and the hotspot
+	// Turn the setup hotspot off
+	void stopAccessPoint() {
 		if (dnsServer != nullptr) {
 			dnsServer->stop();
 		}
 		accessPointEnabled = !WiFi.softAPdisconnect(true); // Switch the hotspot off: clearing its settings alone leaves it on, open and named ESP_XXXXXX
 		if (!accessPointEnabled) {
-			clearAccessPointShutdownRequest();
+			gizmo::printLogln("Wi-Fi is back, access point turned off");
 		}
 	}
 
@@ -353,160 +330,105 @@ namespace {
 
 	// Save the new credentials that just worked (the ones of the attempt: the pending ones may be newer, and not tried yet)
 	void saveNewCredentials() {
-		saveWorkingCredentials(wifiState.attemptCredentials);
-		clearPendingCredentials();
+		if (finishPendingCredentials()) {
+			saveWorkingCredentials(wifiState.attemptCredentials);
+		}
+	}
+
+	// Drop the new credentials that didn't work
+	void dropNewCredentials() {
+		finishPendingCredentials();
+		gizmo::printLogln("The new Wi-Fi credentials didn't work");
 	}
 
 	/******************************** Network scan ********************************/
 
-	// One network found by a scan
-	struct ScannedNetwork {
-		String ssid;
-		int32_t rssi;
-		uint8_t channel;
-		bool secured;
-		uint8_t quality;
-	};
-
-	// Cache for scanned networks and state tracking (cache and scan flag are guarded by networksMutex)
-	std::vector<ScannedNetwork> cachedNetworks;
+	// The scan and the networks it found, guarded by networksMutex (asked by the web server task, started by the main loop, ended by the Wi-Fi event task)
+	gizmo::WifiScan wifiScan;
+	std::vector<gizmo::ScannedNetwork> cachedNetworks;
 	SemaphoreHandle_t networksMutex = nullptr;
-	bool isScanCallbackRegistered = false;
-	bool isScanInProgress = false;
+	StaticSemaphore_t networksMutexBuffer;
 
-	// Calculate signal quality percentage from RSSI
-	uint8_t calculateSignalQuality(int32_t rssi) {
-		if (rssi <= -100) {
-			return 0;
-		}
-		if (rssi >= -50) {
-			return 100;
-		}
-		return static_cast<uint8_t>(2 * (rssi + 100));
-	}
-
-	// Read the current scan results from the Wi-Fi stack
-	std::vector<ScannedNetwork> collectScannedNetworks(int networkCount) {
-		std::vector<ScannedNetwork> scannedNetworks;
-		scannedNetworks.reserve(networkCount);
-
-		// Collect information for each scanned network
+	// Read the scan results from the Wi-Fi stack, and free them there
+	std::vector<gizmo::ScannedNetwork> collectScannedNetworks() {
+		const int networkCount = WiFi.scanComplete();
+		std::vector<gizmo::ScannedNetwork> scannedNetworks;
 		for (int index = 0; index < networkCount; index++) {
-			const String ssid = WiFi.SSID(index);
-			if (ssid.length() == 0) {
-				continue;
-			}
-
-			// Add the network
-			ScannedNetwork network;
-			network.ssid = ssid;
+			gizmo::ScannedNetwork network;
+			gizmo::copyString(network.ssid, WiFi.SSID(index).c_str(), sizeof(network.ssid));
 			network.rssi = WiFi.RSSI(index);
 			network.channel = WiFi.channel(index);
 			network.secured = WiFi.encryptionType(index) != WIFI_AUTH_OPEN;
-			network.quality = calculateSignalQuality(network.rssi);
-			scannedNetworks.push_back(network);
+			gizmo::addScannedNetwork(scannedNetworks, network);
 		}
 
-		// Clear the scan results from the Wi-Fi stack to free memory, and return the networks
+		// Free the results, and return the networks
 		WiFi.scanDelete();
 		return scannedNetworks;
 	}
 
-	// Register the scan done callback and create the cache mutex once
-	bool ensureScanCallbackRegistered() {
-		if (isScanCallbackRegistered) {
-			return true;
-		}
+	// Get the network scan ready: the lock, and the event that ends a scan
+	void setupNetworkScan() {
+		networksMutex = xSemaphoreCreateMutexStatic(&networksMutexBuffer);
 
-		// Create the mutex that guards the cache (written by the Wi-Fi event task, read by the web server task)
-		networksMutex = xSemaphoreCreateMutex();
-		if (networksMutex == nullptr) {
-			return false;
-		}
-
-		// Read the results when a scan completes
+		// Read the results when a scan completes (outside the lock), and keep the previous ones if it failed
 		WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
-			// Read the scan results outside the lock
-			const int networkCount = WiFi.scanComplete();
-			std::vector<ScannedNetwork> scannedNetworks;
-			if (networkCount < 0) {
-				WiFi.scanDelete();
-			} else {
-				scannedNetworks = collectScannedNetworks(networkCount);
-			}
-
-			// Swap the results into the cache and mark the scan as complete (a failed scan keeps the networks already found)
+			std::vector<gizmo::ScannedNetwork> scannedNetworks = collectScannedNetworks();
+			const bool isSuccessful = info.wifi_scan_done.status == 0;
 			xSemaphoreTake(networksMutex, portMAX_DELAY);
-			if (networkCount >= 0) {
+			if (gizmo::finishWifiScan(wifiScan, isSuccessful) && isSuccessful) {
 				cachedNetworks.swap(scannedNetworks);
 			}
-			isScanInProgress = false;
 			xSemaphoreGive(networksMutex);
 		},
 			ARDUINO_EVENT_WIFI_SCAN_DONE);
-
-		// Mark the callback as registered to avoid registering it multiple times
-		isScanCallbackRegistered = true;
-		return true;
 	}
 
-	// Start an asynchronous Wi-Fi scan to avoid blocking the web server task
-	bool startAsyncScan() {
-		if (!ensureScanCallbackRegistered()) {
-			return false;
-		}
-
-		// Mark the scan as in progress before starting it (so a fast scan done event can't be overwritten)
+	// Check whether a scan is waiting or running
+	bool isNetworkScanPending() {
 		xSemaphoreTake(networksMutex, portMAX_DELAY);
-		const bool isScanAlreadyRunning = isScanInProgress;
-		isScanInProgress = true;
+		const bool isPending = gizmo::isWifiScanPending(wifiScan);
 		xSemaphoreGive(networksMutex);
+		return isPending;
+	}
 
-		// If a scan is already running, keep serving the cached results
-		if (isScanAlreadyRunning) {
-			return true;
+	// Start the scan the web app asked for, once no connection attempt is in the way (it runs in the background)
+	void manageNetworkScan() {
+		xSemaphoreTake(networksMutex, portMAX_DELAY);
+		const bool isScanDue = gizmo::stepWifiScan(wifiScan, millis(), gizmo::isWifiAttemptInProgress(wifiState.connection));
+		xSemaphoreGive(networksMutex);
+		if (!isScanDue) {
+			return;
 		}
 
-		// Start a new asynchronous scan, and clear the flag if it fails to start
+		// Start scanning all the channels
 		WiFi.scanDelete();
-		if (WiFi.scanNetworks(true, true) == WIFI_SCAN_FAILED_STATUS) {
-			xSemaphoreTake(networksMutex, portMAX_DELAY);
-			isScanInProgress = false;
-			xSemaphoreGive(networksMutex);
-			return false;
+		if (WiFi.scanNetworks(true) != WIFI_SCAN_FAILED) {
+			return;
 		}
 
-		// Scan started
-		return true;
-	}
-
-	// Check whether an earlier scan found any network
-	bool hasCachedNetworks() {
-		if (networksMutex == nullptr) {
-			return false;
-		}
+		// The scan didn't start (the Wi-Fi can still be busy ending a connection attempt): try again in a moment
+		gizmo::printLogln("The Wi-Fi scan didn't start");
 		xSemaphoreTake(networksMutex, portMAX_DELAY);
-		const bool hasNetworks = !cachedNetworks.empty();
+		gizmo::postponeWifiScan(wifiScan);
 		xSemaphoreGive(networksMutex);
-		return hasNetworks;
 	}
 
-	// Build the JSON payload from the cached networks while holding the cache lock
-	JsonDocument buildCachedNetworksData() {
+	// Build the JSON payload of the networks found, and whether a scan is still on (while holding the lock)
+	JsonDocument buildNetworksData() {
 		JsonDocument doc;
-		JsonArray array = doc.to<JsonObject>()["networks"].to<JsonArray>();
+		doc["isScanning"] = gizmo::isWifiScanPending(wifiScan);
+		JsonArray array = doc["networks"].to<JsonArray>();
 
 		// Add each network to the JSON array
-		xSemaphoreTake(networksMutex, portMAX_DELAY);
-		for (const ScannedNetwork &network : cachedNetworks) {
+		for (const gizmo::ScannedNetwork &network : cachedNetworks) {
 			JsonObject item = array.add<JsonObject>();
-			item["ssid"] = network.ssid;
+			item["ssid"] = JsonString(network.ssid, JsonString::Copied);
 			item["signal"] = network.rssi;
-			item["quality"] = network.quality;
+			item["quality"] = gizmo::getSignalQuality(network.rssi);
 			item["channel"] = network.channel;
 			item["secured"] = network.secured;
 		}
-		xSemaphoreGive(networksMutex);
 
 		// Return the JSON document
 		return doc;
@@ -549,7 +471,7 @@ namespace {
 		return true;
 	}
 
-	// Register GET /api/networks: start a scan and return the networks found so far
+	// Register GET /api/networks: start a scan and return the networks found so far, or with ?scan=0 only see how the scan is going
 	void setupNetworksRoute(AsyncWebServer &server) {
 		server.on("/api/networks", HTTP_GET, [](AsyncWebServerRequest *request) {
 			if (!gizmo::ensureCorsAllowed(request)) {
@@ -559,43 +481,50 @@ namespace {
 			// Someone is picking a network: pause the retries of the saved one, since the radio can't scan while it connects
 			holdRetriesForScan();
 
-			// Start a new scan if not already in progress (the Wi-Fi refuses while it tries to connect: the networks already found are still good then)
-			if (!startAsyncScan() && !hasCachedNetworks()) {
+			// Ask for a scan (the main loop starts it), unless the web app only waits for the one it asked
+			const AsyncWebParameter *scanParameter = request->getParam("scan");
+			const bool isWaiting = scanParameter != nullptr && scanParameter->value() == "0";
+			xSemaphoreTake(networksMutex, portMAX_DELAY);
+			if (!isWaiting) {
+				gizmo::requestWifiScan(wifiScan);
+			}
+
+			// Read the networks and the scan together
+			const bool hasScanFailed = wifiScan.phase == gizmo::WifiScanPhase::Failed;
+			JsonDocument doc = buildNetworksData();
+			xSemaphoreGive(networksMutex);
+
+			// Tell the web app that the scan it waits for failed
+			if (hasScanFailed) {
 				gizmo::sendErrorResponse(request, 500, "wifi_scan_failed", "Unable to scan Wi-Fi networks.");
 				return;
 			}
-
-			// Return the current scan results
-			JsonDocument doc = buildCachedNetworksData();
 			gizmo::sendSuccessResponse(request, 200, &doc);
 		});
 	}
 
-	// Try new credentials (POST /api/connect with { "ssid", "password" }), saved only once they work
-	void handleConnectBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-		// Read the JSON body
-		JsonDocument doc;
-		if (!gizmo::readJsonBody(request, data, len, index, total, doc)) {
-			return;
-		}
-
-		// Validate the credential fields (the password can be empty for open networks)
-		if (!validateCredentialField(request, "ssid", doc["ssid"], gizmo::WIFI_SSID_SIZE - 1, false) || !validateCredentialField(request, "password", doc["password"], gizmo::WIFI_PASSWORD_SIZE - 1, true)) {
-			return;
-		}
-
-		// Try the new credentials
-		queueConnectionAttempt(doc["ssid"].as<const char *>(), doc["password"].as<const char *>());
-
-		// Send the response with the updated connection status
-		JsonDocument responseDoc;
-		responseDoc["connectionStatus"] = static_cast<int>(wifiStatus);
-		gizmo::sendSuccessResponse(request, 200, &responseDoc);
-	}
-
-	// Register POST /api/connect: try new credentials
+	// Register POST /api/connect: try new credentials (saved only once they work)
 	void setupConnectRoute(AsyncWebServer &server) {
-		server.on("/api/connect", HTTP_POST, gizmo::handleMissingBody, nullptr, handleConnectBody);
+		server.on("/api/connect", HTTP_POST, gizmo::handleMissingBody, nullptr, [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+			// Read the JSON body
+			JsonDocument doc;
+			if (!gizmo::readJsonBody(request, data, len, index, total, doc)) {
+				return;
+			}
+
+			// Validate the credential fields (the password can be empty for open networks)
+			if (!validateCredentialField(request, "ssid", doc["ssid"], gizmo::WIFI_SSID_SIZE - 1, false) || !validateCredentialField(request, "password", doc["password"], gizmo::WIFI_PASSWORD_SIZE - 1, true)) {
+				return;
+			}
+
+			// Try the new credentials
+			queueConnectionAttempt(doc["ssid"].as<const char *>(), doc["password"].as<const char *>());
+
+			// Send the response with the updated connection status
+			JsonDocument responseDoc;
+			responseDoc["connectionStatus"] = static_cast<int>(wifiStatus);
+			gizmo::sendSuccessResponse(request, 200, &responseDoc);
+		});
 
 		// OPTIONS request for preflighted requests
 		server.on("/api/connect", HTTP_OPTIONS, [](AsyncWebServerRequest *request) {
@@ -619,12 +548,12 @@ namespace {
 			if (status == gizmo::WifiStatus::Connected && WiFi.status() == WL_CONNECTED) {
 				doc["ssid"] = WiFi.SSID();
 				doc["ip"] = WiFi.localIP().toString();
-				doc["hostname"] = String(setupOptions.hostname) + ".local";
+				doc["hostname"] = gizmo::getActiveHostname() + ".local";
 			}
 
-			// Once connected, the setup page has its answer, so the hotspot can close (in a moment: this answer is still to be sent)
+			// Once connected, the setup page has its answer, so the hotspot can close a moment later
 			if (status == gizmo::WifiStatus::Connected) {
-				requestAccessPointShutdown();
+				isSetupAnswered = true;
 			}
 
 			// Send the JSON response
@@ -639,9 +568,21 @@ namespace {
 	// API paths a client of the setup hotspot may use: the Wi-Fi setup, and the device details (anyone nearby can join the open hotspot, so nothing else answers there)
 	const char *const HOTSPOT_API_PATHS[] = { "/api/networks", "/api/connect", "/api/check-connection", "/api/device" };
 
-	// Whether a request came in through the setup hotspot
+	// Whether a request came in through the setup hotspot: from an address of its network, whichever address of the device it was sent to (a client of the hotspot can also reach the one on the local network)
 	bool isHotspotRequest(AsyncWebServerRequest *request) {
-		return accessPointEnabled && request->client() != nullptr && request->client()->localIP() == WiFi.softAPIP();
+		if (!accessPointEnabled || request->client() == nullptr) {
+			return false;
+		}
+		const IPAddress hotspotAddress = WiFi.softAPIP();
+		const uint32_t subnetMask = WiFi.softAPSubnetMask();
+		const uint32_t clientAddress = request->client()->remoteIP();
+		return request->client()->localIP() == hotspotAddress || (clientAddress & subnetMask) == (static_cast<uint32_t>(hotspotAddress) & subnetMask);
+	}
+
+	// Whether a host is an mDNS name, with or without .local
+	bool isSameName(const String &host, String name) {
+		name.toLowerCase();
+		return name.length() != 0 && (host == name || host == name + ".local");
 	}
 
 	// Whether the Host header names this device: its IP address, or its mDNS name (with or without .local), with any port
@@ -657,9 +598,7 @@ namespace {
 		if (host == WiFi.localIP().toString()) {
 			return true;
 		}
-		String name = setupOptions.hostname != nullptr ? setupOptions.hostname : "";
-		name.toLowerCase();
-		return name.length() != 0 && (host == name || host == name + ".local");
+		return isSameName(host, gizmo::getHostname()) || isSameName(host, gizmo::getActiveHostname());
 	}
 
 	// The check every API request passes besides its origin (see gizmo::setRequestGuard)
@@ -693,10 +632,16 @@ namespace gizmo {
 		WiFi.mode(WIFI_STA);
 		loadSavedCredentials();
 
+		// With no saved network, clear the last one from the Wi-Fi driver too: it keeps its own copy of the password in flash, so a forgotten network was still there
+		if (!hasSavedCredentials() && WiFi.STA.begin()) {
+			WiFi.disconnect(false, true);
+		}
+
 		// Refuse API requests under other names, and anything but the setup through the hotspot
 		gizmo::setRequestGuard(guardRequest);
 
-		// Register the web API
+		// Get the network scan ready, then register the web API
+		setupNetworkScan();
 		setupNetworksRoute(server);
 		setupConnectRoute(server);
 		setupCheckConnectionRoute(server);
@@ -704,11 +649,10 @@ namespace gizmo {
 
 	// Connect, retry, and run the setup hotspot (call on every loop iteration)
 	void manageWifi() {
-		// Answer DNS requests and close the hotspot when requested
+		// Answer DNS requests
 		if (accessPointEnabled && dnsServer != nullptr) {
 			dnsServer->processNextRequest();
 		}
-		manageAccessPointShutdown();
 
 		// Move the connection on (wifi_connection.cpp decides, this runs what it asks for, in order)
 		gizmo::WifiConnectionInputs inputs;
@@ -719,7 +663,8 @@ namespace gizmo {
 		inputs.hasNewCredentials = hasNewCredentials();
 		inputs.hasSavedCredentials = hasSavedCredentials();
 		inputs.isAccessPointOn = accessPointEnabled;
-		inputs.isAccessPointShutdownRequested = isAccessPointShutdownPending();
+		inputs.isSetupAnswered = isSetupAnswered.exchange(false);
+		inputs.isScanPending = isNetworkScanPending();
 		inputs.isScanWanted = isScanWanted();
 		const gizmo::WifiConnectionActions actions = gizmo::stepWifiConnection(wifiState.connection, inputs);
 
@@ -737,8 +682,7 @@ namespace gizmo {
 		// An attempt timed out: drop new credentials that didn't work (the next attempt goes back to the saved network)
 		if (actions.hasFailed) {
 			if (actions.dropNewCredentials) {
-				gizmo::printLogln("The new Wi-Fi credentials didn't work, falling back to the saved ones");
-				clearPendingCredentials();
+				dropNewCredentials();
 			}
 			WiFi.disconnect();
 			gizmo::printLogfln("Failed to connect to Wi-Fi, retrying in %lu ms", static_cast<unsigned long>(gizmo::WIFI_RETRY_INTERVAL_MS));
@@ -760,22 +704,31 @@ namespace gizmo {
 			startAccessPoint();
 		}
 
-		// Turn the setup hotspot off once Wi-Fi has been back for a while, and answer on the mDNS name
-		if (actions.requestAccessPointShutdown) {
-			gizmo::printLogln("Wi-Fi is back, turning the access point off");
-			requestAccessPointShutdown();
+		// Turn the setup hotspot off once it's not needed anymore, and answer on the mDNS name
+		if (actions.stopAccessPoint) {
+			stopAccessPoint();
 		}
 		if (actions.startMdns) {
 			startMdns();
 		}
 
-		// Tell the web app where the connection is
+		// Start the network scan the web app asked for, and tell it where the connection is
+		manageNetworkScan();
 		publishWifiStatus();
 	}
 
 	// Get the mDNS name of the device, without .local (empty before setupWifi)
 	const char *getHostname() {
 		return setupOptions.hostname != nullptr ? setupOptions.hostname : "";
+	}
+
+	// Get the mDNS name the device answers on now, without .local
+	String getActiveHostname() {
+		char hostname[MDNS_NAME_BUF_LEN];
+		portENTER_CRITICAL(&credentialsMux);
+		copyString(hostname, activeHostname, sizeof(hostname));
+		portEXIT_CRITICAL(&credentialsMux);
+		return hostname[0] != '\0' ? hostname : getHostname();
 	}
 
 	// Get the current connection status
@@ -796,7 +749,7 @@ namespace gizmo {
 	// Copy the saved network name, returning false if none is saved
 	bool getSavedWifiSsid(char *ssid, size_t length) {
 		portENTER_CRITICAL(&credentialsMux);
-		copyText(ssid, savedCredentials.ssid, length);
+		gizmo::copyString(ssid, savedCredentials.ssid, length);
 		portEXIT_CRITICAL(&credentialsMux);
 		return length > 0 && ssid[0] != '\0';
 	}
@@ -812,9 +765,12 @@ namespace gizmo {
 			preferences.end();
 		}
 
-		// Clear the RAM copy
+		// Clear the RAM copy, and the credentials being tried (so an attempt under way can't save them again)
 		portENTER_CRITICAL(&credentialsMux);
 		savedCredentials = WifiCredentials();
+		pendingCredentials = WifiCredentials();
+		hasPendingCredentials = false;
+		connectionRequest.isPending = false;
 		portEXIT_CRITICAL(&credentialsMux);
 		return isCleared;
 	}
@@ -822,19 +778,16 @@ namespace gizmo {
 	// Redirect hotspot clients to the setup page (call first in the server's not-found handler; true if it answered)
 	bool handleCaptivePortalRequest(AsyncWebServerRequest *request, const EmbeddedAsset *assets, size_t assetCount) {
 		// Only page requests from clients connected through the hotspot (LAN clients keep the normal pages)
-		if (!accessPointEnabled) {
+		if (!isHotspotRequest(request)) {
 			return false;
 		}
 		if (request->method() != HTTP_GET && request->method() != HTTP_HEAD) {
 			return false;
 		}
-		if (request->client()->localIP() != WiFi.softAPIP()) {
-			return false;
-		}
 
-		// Never redirect the setup page itself, its files, or the API
+		// Never redirect the setup page itself (in any language, like /it/ap-setup), its files, or the API
 		const String path = request->url();
-		if (path == setupOptions.setupPagePath || path.startsWith("/api/")) {
+		if (path.endsWith(setupOptions.setupPagePath) || path.startsWith("/api/")) {
 			return false;
 		}
 		if (setupOptions.assetPathPrefix != nullptr && path.startsWith(setupOptions.assetPathPrefix)) {

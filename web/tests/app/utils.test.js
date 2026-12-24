@@ -60,9 +60,16 @@ describe('handleBackendErrors', () => {
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Device busy', 'Could not save']);
     });
 
-    // A request that got no answer used to show the developer message of the library ('[GET] "/api/visits": <no response> Failed to fetch')
-    it('shows the default message for a request without an answer', () => {
-        const error = new FetchError('[POST] "/api/connect": <no response> Failed to fetch');
+    // A request without an answer used to show the technical message of the browser ("[GET] ... <no response> Failed to fetch")
+    it('says that the device is not answering', () => {
+        const error = new FetchError('[GET] "/api/device": <no response> Failed to fetch');
+        handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
+        expect(dialogs[0].message).toContain('The device isn\'t answering');
+    });
+
+    // An error page that isn't from the device used to show the technical message too
+    it('shows the default message for an error status without a message', () => {
+        const error = Object.assign(new FetchError('[POST] "/api/connect": 502 Bad Gateway'), { response: { status: 502, _data: '<html>Bad gateway</html>' } });
         handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
         handleBackendErrors({ error, showDialog: true });
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Could not save', 'An error occurred']);

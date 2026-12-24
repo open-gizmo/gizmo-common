@@ -29,6 +29,7 @@ const buildDevice = () => ({
 // The device: its details, whether it answers, and the actions it received
 let device;
 let isDeviceAvailable;
+let deviceReadCount;
 let restartCount;
 let forgetCount;
 let forgetError;
@@ -36,6 +37,7 @@ let forgetError;
 // Answer like the device
 const registerDeviceEndpoints = () => {
     registerEndpoint('/api/device', () => {
+        deviceReadCount += 1;
         if (!isDeviceAvailable) throw createError({ statusCode: 500, data: { errorId: null, errorMessage: 'Unreachable', data: null } });
         return { errorId: null, errorMessage: null, data: device };
     });
@@ -88,6 +90,7 @@ const confirmInDialog = async title => {
 beforeEach(() => {
     device = buildDevice();
     isDeviceAvailable = true;
+    deviceReadCount = 0;
     restartCount = 0;
     forgetCount = 0;
     forgetError = false;
@@ -242,6 +245,30 @@ describe('GizmoDeviceCard', () => {
         await confirmInDialog('Restart the device?');
         await vi.waitFor(() => expect(wrapper.text()).toContain('The device is restarting'));
         expect(findRowButton(wrapper, 'Restart')).toBeUndefined();
+    });
+
+    // A check that was still waiting for its answer when the page closed used to go on checking, up to 20 times
+    it('stops checking the device when the page closes during a check', async () => {
+        const wrapper = await mountCard();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+        try {
+            // Restart the device, which doesn't answer the first check
+            await findRowButton(wrapper, 'Restart').trigger('click');
+            await confirmInDialog('Restart the device?');
+            await vi.waitFor(() => expect(messages).toHaveLength(1));
+            isDeviceAvailable = false;
+            const checksBefore = deviceReadCount;
+            vi.advanceTimersByTime(4000);
+
+            // Leave the page before the answer
+            mountedWrappers.pop().unmount();
+            await vi.waitFor(() => expect(deviceReadCount).toBe(checksBefore + 1));
+            for (let round = 0; round < 5; round += 1) await vi.advanceTimersByTimeAsync(2000);
+            expect(deviceReadCount).toBe(checksBefore + 1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     // A device that never came back (another address, or its setup hotspot) used to show its old details again, as if all were well

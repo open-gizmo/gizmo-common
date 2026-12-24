@@ -6,6 +6,9 @@
 namespace {
 	// Largest supported decimals (more would overflow the 64-bit rounding)
 	constexpr int MAX_FORMAT_DECIMALS = 9;
+
+	// Largest number the 64-bit rounding holds
+	constexpr double MAX_ROUNDED_NUMBER = 9.2e18;
 }
 
 namespace gizmo {
@@ -52,7 +55,15 @@ namespace gizmo {
 		for (int index = 0; index < safeDecimals; index++) {
 			scaleFactor *= 10;
 		}
-		const int64_t roundedValue = llround(finiteValue * static_cast<double>(scaleFactor));
+
+		// Give a number too large for that rounding fewer decimals (it has no digits left that far, so zeros follow them), and stop at the largest one it holds
+		int roundedDecimals = safeDecimals;
+		while (roundedDecimals > 0 && fabs(finiteValue) * static_cast<double>(scaleFactor) > MAX_ROUNDED_NUMBER) {
+			scaleFactor /= 10;
+			roundedDecimals -= 1;
+		}
+		const double scaledValue = fmax(-MAX_ROUNDED_NUMBER, fmin(finiteValue * static_cast<double>(scaleFactor), MAX_ROUNDED_NUMBER));
+		const int64_t roundedValue = llround(scaledValue);
 		const bool negative = roundedValue < 0;
 		const uint64_t magnitude = negative
 			? static_cast<uint64_t>(-(roundedValue + 1)) + 1
@@ -67,8 +78,8 @@ namespace gizmo {
 		while (rawDigits[rawLength] != '\0') {
 			rawLength += 1;
 		}
-		const size_t integerDigits = rawLength > static_cast<size_t>(safeDecimals)
-			? rawLength - static_cast<size_t>(safeDecimals)
+		const size_t integerDigits = rawLength > static_cast<size_t>(roundedDecimals)
+			? rawLength - static_cast<size_t>(roundedDecimals)
 			: 0;
 		size_t writeIndex = 0;
 
@@ -107,19 +118,24 @@ namespace gizmo {
 			appendChar(decimalSeparator);
 
 			// Append leading zeros if the raw value has fewer digits than the requested decimals
-			const size_t zeroPadding = rawLength < static_cast<size_t>(safeDecimals)
-				? static_cast<size_t>(safeDecimals) - rawLength
+			const size_t zeroPadding = rawLength < static_cast<size_t>(roundedDecimals)
+				? static_cast<size_t>(roundedDecimals) - rawLength
 				: 0;
 			for (size_t index = 0; index < zeroPadding; index++) {
 				appendChar('0');
 			}
 
 			// Append the existing decimal digits from the raw value
-			const size_t decimalStart = rawLength > static_cast<size_t>(safeDecimals)
-				? rawLength - static_cast<size_t>(safeDecimals)
+			const size_t decimalStart = rawLength > static_cast<size_t>(roundedDecimals)
+				? rawLength - static_cast<size_t>(roundedDecimals)
 				: 0;
 			for (size_t index = decimalStart; index < rawLength; index++) {
 				appendChar(rawDigits[index]);
+			}
+
+			// Append the zeros of the decimals left out of the rounding
+			for (int index = roundedDecimals; index < safeDecimals; index++) {
+				appendChar('0');
 			}
 		}
 

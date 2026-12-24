@@ -122,6 +122,14 @@ void test_non_finite_values_are_shown_as_zero() {
 	TEST_ASSERT_EQUAL_INT(2, gizmo::getSignificantDecimals(NAN));
 }
 
+// Large numbers with many decimals used to overflow the 64-bit rounding (ten billion with 9 decimals was shown as -9,223,372,036.85)
+void test_numbers_too_large_for_the_rounding() {
+	assertFormats("10,000,000,000.000000000", 1e10, 9, NumberFormat::US);
+	assertFormats("-25.000.000.000,000000000", -2.5e10, 9, NumberFormat::EU);
+	assertFormats("9,200,000,000,000,000,000.00", 1e30, 2, NumberFormat::US);
+	assertFormats("-9,200,000,000,000,000,000", -1e30, 0, NumberFormat::US);
+}
+
 /******************************** Output buffer ********************************/
 
 // A buffer that is too small gets a cut-off, terminated text and nothing past its end
@@ -170,6 +178,7 @@ int main() {
 	RUN_TEST(test_bitcoin_price_is_unchanged);
 	RUN_TEST(test_significant_decimals_parameters);
 	RUN_TEST(test_non_finite_values_are_shown_as_zero);
+	RUN_TEST(test_numbers_too_large_for_the_rounding);
 
 	// Output buffer
 	RUN_TEST(test_small_output_buffer_is_cut_off_safely);

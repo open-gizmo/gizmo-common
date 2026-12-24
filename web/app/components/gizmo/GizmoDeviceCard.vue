@@ -76,6 +76,7 @@ const handleActionPress = actionName => {
 // Wait for the device to answer again after a restart, then show its new details
 let checkTimer = null;
 let checkCount = 0;
+let isUnmounted = false;
 const checkDevice = async () => {
     checkCount += 1;
 
@@ -85,7 +86,8 @@ const checkDevice = async () => {
         isRestarting.value = false;
         return;
     } catch {
-        // The device is still starting: check again, unless it is time to give up (the old details would look like a device that is back)
+        // The device is still starting: check again, unless the page was left meanwhile or it is time to give up (the old details would look like a device that is back)
+        if (isUnmounted) return;
         if (checkCount < MAX_CHECKS) {
             checkTimer = setTimeout(checkDevice, CHECK_INTERVAL);
         } else {
@@ -138,7 +140,10 @@ const handleRetryPress = async () => {
 onMounted(() => loadGizmoDevice().catch(() => {}));
 
 // Stop waiting for the device when leaving the page
-onBeforeUnmount(() => clearTimeout(checkTimer));
+onBeforeUnmount(() => {
+    isUnmounted = true;
+    clearTimeout(checkTimer);
+});
 </script>
 
 <template>

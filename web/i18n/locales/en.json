@@ -26,6 +26,7 @@
         },
         "api": {
             "invalidResponse": "The device sent an answer the app could not read.",
+            "noAnswer": "The device isn't answering. Check that it's on and on the same network as you, then try again.",
             "wifiWrongCredentials": "The Wi-Fi credentials are wrong or the network is unavailable.",
             "wifiUnknownStatus": "The device returned an unknown Wi-Fi connection status.",
             "wifiTimeout": "The device did not finish connecting to Wi-Fi in time.",

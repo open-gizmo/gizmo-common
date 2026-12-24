@@ -3,7 +3,7 @@ import { h } from 'vue';
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime';
 import GizmoPage from '~/components/gizmo/GizmoPage.vue';
 import WifiPage from '~/pages/wifi.vue';
-import { resetGizmoStore } from '~/composables/useGizmoStore.js';
+import { resetGizmoStore, useGizmoStore } from '~/composables/useGizmoStore.js';
 
 // Close the dialogs between tests
 afterEach(() => {
@@ -41,5 +41,37 @@ describe('Wi-Fi page', () => {
         expect(wrapper.find('h1').text()).toBe('Connect to Wi-Fi');
         expect(wrapper.findAll('h2').map(title => title.text())).toEqual(['Current network', 'Available networks']);
         await vi.waitFor(() => expect(wrapper.find('ul').text()).toContain('Home'));
+    });
+
+    // The page used to say "Not connected" while it was still reading the device, and when it couldn't read it
+    it('says the device is not connected only when the device says so', async () => {
+        // Answer the device when the test decides, first with an error
+        let answerDevice;
+        resetGizmoStore();
+        registerEndpoint('/api/networks', () => ({ errorId: null, errorMessage: null, data: { isScanning: false, networks: [] } }));
+        registerEndpoint('/api/device', () => new Promise((resolve, reject) => { answerDevice = { resolve, reject }; }));
+
+        // Expect the page to say it is reading, then that it couldn't
+        const wrapper = await mountSuspended(WifiPage);
+        await vi.waitFor(() => expect(answerDevice).toBeTruthy());
+        expect(wrapper.find('ul').text()).toBe('Reading the device...');
+        answerDevice.reject(new Error('Device off'));
+        await vi.waitFor(() => expect(wrapper.find('ul').text()).toBe('Couldn\'t read the device'));
+
+        // Expect a device without a saved network to be shown as not connected
+        useGizmoStore().value.device = { name: 'Gizmo', ssid: '' };
+        await vi.waitFor(() => expect(wrapper.find('ul').text()).toBe('Not connected'));
+    });
+});
+
+// The language of the document
+describe('page language', () => {
+    // The pages had no lang attribute, so a screen reader read the Italian ones with an English voice
+    it('follows the language of the app', async () => {
+        const { $i18n } = useNuxtApp();
+        await vi.waitFor(() => expect(document.documentElement.lang).toBe('en'));
+        await $i18n.setLocale('it');
+        await vi.waitFor(() => expect(document.documentElement.lang).toBe('it'));
+        await $i18n.setLocale('en');
     });
 });

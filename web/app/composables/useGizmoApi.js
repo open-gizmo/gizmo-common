@@ -1,4 +1,4 @@
-import { delay, isRequestError, translate } from './useGizmoUtils.js';
+import { delay, getErrorPayload, translate } from './useGizmoUtils.js';
 
 // Wi-Fi connection status codes returned by the device
 const connectionStatus = Object.freeze({
@@ -7,12 +7,11 @@ const connectionStatus = Object.freeze({
     WIFI_KO: 0
 });
 
-// Longest wait for an answer (the device answers in well under a second, so a longer silence means it's gone)
-const REQUEST_TIMEOUT_MS = 10000;
-
-// How long to wait for the result of a connection (the device tries for 12.5 s, and the phone can take a while to find it again), and for each answer
-const CONNECTION_TIMEOUT_MS = 60000;
-const CONNECTION_POLL_TIMEOUT_MS = 4000;
+const REQUEST_TIMEOUT = 10000; // Milliseconds before a request gives up (the device answers in well under a second, so a longer silence means it's gone)
+const POLL_REQUEST_TIMEOUT = 5000; // Milliseconds before a poll counts as lost, and the next one asks again (a phone that leaves the hotspot for a moment gets no answer at all)
+const POLL_INTERVAL = 1000; // Milliseconds between two polls of the device
+const SCAN_TIMEOUT = 25000; // Milliseconds for a Wi-Fi scan (about 4 seconds, after up to 13 while the device tries its saved network)
+const CONNECTION_TIMEOUT = 60000; // Milliseconds for a Wi-Fi connection attempt (13 seconds on the device, and time for the phone to find the hotspot again)
 
 // Refuse a successful answer that isn't JSON: ofetch's parser never fails, it hands back the raw text, which then read as an empty answer (an error status is left to ofetch, so the error keeps its status for handleBackendErrors)
 const refuseNonJsonAnswer = ({ response }) => {
@@ -43,18 +42,60 @@ export const fetchEsp = (path, options = {}) => {
         return $fetch(resolvedUrl, options);
     }
     const onResponse = [refuseNonJsonAnswer, ...[options.onResponse ?? []].flat()];
-    return $fetch(resolvedUrl, { timeout: REQUEST_TIMEOUT_MS, ...options, onResponse });
+    return $fetch(resolvedUrl, { timeout: REQUEST_TIMEOUT, ...options, onResponse });
 };
 
-// Fetch the list of visible Wi-Fi networks
-export const getNetworks = async () => {
-    const response = await fetchEsp('/api/networks');
+// Read a route of the device until its answer is ready: only an error of the device itself ends the wait, anything else is asked again (the hotspot follows the channel of the new network, so the phone loses it for a moment, and the network it falls back to can answer in the place of the device)
+const pollDevice = async ({ request, isReady, timeout, timeoutMessageKey, noAnswerMessageKey = 'gizmo.api.noAnswer' }) => {
+    const deadline = Date.now() + timeout;
+    let wasAnswered = true;
+
+    // Ask the device every second until the time is up
+    while (Date.now() < deadline) {
+        await delay(POLL_INTERVAL);
+
+        try {
+            const data = await request();
+            wasAnswered = true;
+            if (isReady(data)) return data;
+        } catch (error) {
+            if (getErrorPayload(error)?.errorId) throw error;
+            wasAnswered = false;
+        }
+    }
+
+    // Say whether the device is still busy, or gone
+    throw new Error(translate(wasAnswered ? timeoutMessageKey : noAnswerMessageKey));
+};
+
+// Read the networks found by the device: this starts a scan, unless it only waits for the results of the last one
+const readNetworks = async ({ isWaiting = false } = {}) => {
+    const response = await fetchEsp('/api/networks', {
+        query: isWaiting ? { scan: 0 } : {},
+        retry: 0,
+        timeout: POLL_REQUEST_TIMEOUT
+    });
     return readData(response);
+};
+
+// Scan the Wi-Fi networks, and wait for the results
+export const getNetworks = async () => {
+    // Start the scan: the answer has the networks of the scan before it
+    const networksData = await readNetworks();
+    if (!networksData.isScanning) return networksData;
+
+    // Wait for the networks of this one
+    return await pollDevice({
+        request: () => readNetworks({ isWaiting: true }),
+        isReady: data => !data.isScanning,
+        timeout: SCAN_TIMEOUT,
+        timeoutMessageKey: 'gizmo.api.backendErrors.wifi_scan_failed'
+    });
 };
 
 // Fetch the details of the device: name, firmware, uptime, memory, saved network, address and signal
 export const getDevice = async () => {
-    const response = await fetchEsp('/api/device', { retry: 0 });
+    const response = await fetchEsp('/api/device', { retry: 0, timeout: POLL_REQUEST_TIMEOUT });
     return readData(response);
 };
 
@@ -68,61 +109,37 @@ export const forgetWifi = async () => {
     await fetchEsp('/api/forget-wifi', { method: 'POST' });
 };
 
-// Read the result of the connection attempt once: the network and the address of the device, or null while there is no result yet
-const readConnectionResult = async ssid => {
-    const response = await fetchEsp('/api/check-connection', { retry: 0, timeout: CONNECTION_POLL_TIMEOUT_MS });
-    const data = readData(response);
-
-    // Check the status of the attempt
-    switch (Number(data.connectionStatus)) {
-        // Trying to connect
-        case connectionStatus.WIFI_TRY:
-            return null;
-
-        // Connected, but not to the network asked for: the attempt failed, and the device went back to the saved network meanwhile
-        case connectionStatus.WIFI_OK:
-            if (data.ssid && data.ssid !== ssid) {
-                throw new Error(translate('gizmo.api.wifiWrongCredentials'));
-            }
-            return {
-                ssid: data.ssid || '',
-                ip: data.ip || '',
-                hostname: data.hostname || ''
-            };
-
-        // Connection failed
-        case connectionStatus.WIFI_KO:
-            throw new Error(translate('gizmo.api.wifiWrongCredentials'));
-
-        // Unknown status code
-        default:
-            throw new Error(translate('gizmo.api.wifiUnknownStatus'));
-    }
+// Read the status of the Wi-Fi connection attempt
+const readConnection = async () => {
+    const response = await fetchEsp('/api/check-connection', { retry: 0, timeout: POLL_REQUEST_TIMEOUT });
+    return readData(response);
 };
 
-// Poll the device until the Wi-Fi connection attempt completes
-const checkWiFiConnectionPolling = async ssid => {
-    const deadline = Date.now() + CONNECTION_TIMEOUT_MS;
-    let isDeviceLost = false;
+// Wait until the Wi-Fi connection attempt to a network completes, and return where the device is
+const waitForConnection = async ssid => {
+    const data = await pollDevice({
+        request: readConnection,
+        isReady: ({ connectionStatus: status }) => Number(status) !== connectionStatus.WIFI_TRY,
+        timeout: CONNECTION_TIMEOUT,
+        timeoutMessageKey: 'gizmo.api.wifiTimeout',
+        noAnswerMessageKey: 'gizmo.api.wifiDeviceLost'
+    });
 
-    // Ask every second for the result of the attempt
-    while (Date.now() < deadline) {
-        try {
-            const result = await readConnectionResult(ssid);
-            if (result) return result;
-            isDeviceLost = false;
-        } catch (error) {
-            // Keep asking when nothing answers: the hotspot of the device moves to the channel of the router when it connects, so the phone drops off it for a few seconds
-            if (!isRequestError(error) || error.response) throw error;
-            isDeviceLost = true;
-        }
-
-        // Wait 1 second before the next polling attempt
-        await delay(1000);
+    // Check how the attempt ended (on another network: it failed while the device could not answer, and the device went back to the saved one)
+    const status = Number(data.connectionStatus);
+    if (status === connectionStatus.WIFI_KO || (data.ssid && data.ssid !== ssid)) {
+        throw new Error(translate('gizmo.api.wifiWrongCredentials'));
+    }
+    if (status !== connectionStatus.WIFI_OK) {
+        throw new Error(translate('gizmo.api.wifiUnknownStatus'));
     }
 
-    // Without a result in time, say whether the device was still there (a phone that left the hotspot can't know that it worked)
-    throw new Error(translate(isDeviceLost ? 'gizmo.api.wifiDeviceLost' : 'gizmo.api.wifiTimeout'));
+    // Return the network, address and hostname
+    return {
+        ssid: data.ssid || '',
+        ip: data.ip || '',
+        hostname: data.hostname || ''
+    };
 };
 
 // Send Wi-Fi credentials and wait for the final connection result
@@ -139,7 +156,7 @@ export const connectToWiFi = async (ssid, password) => {
 
         // If the device is trying to connect, start polling for the result
         if (Number(response.data?.connectionStatus) === connectionStatus.WIFI_TRY) {
-            return await checkWiFiConnectionPolling(ssid);
+            return await waitForConnection(ssid);
         }
 
         // If the device returned an immediate failure, throw an error

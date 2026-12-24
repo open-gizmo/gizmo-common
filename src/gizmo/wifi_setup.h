@@ -39,6 +39,9 @@ namespace gizmo {
 	// Get the mDNS name of the device, without .local (empty before setupWifi)
 	const char *getHostname();
 
+	// Get the mDNS name the device answers on now, without .local: the same, unless another device on the network has it already (mDNS then adds a number, like gizmo-camera-2)
+	String getActiveHostname();
+
 	// Copy the saved network name, returning false if none is saved
 	bool getSavedWifiSsid(char *ssid, size_t length);
 
