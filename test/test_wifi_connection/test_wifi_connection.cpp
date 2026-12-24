@@ -58,7 +58,7 @@ namespace {
 // Start each test from a fresh boot: no network, nothing saved, hotspot off
 void setUp() {
 	connection = WifiConnection();
-	inputs = { 0, false, false, false, false, false, false, false };
+	inputs = { 0, false, false, false, false, false, false, false, false };
 }
 
 // Nothing to clean up after each test
@@ -257,6 +257,29 @@ void test_closes_the_hotspot_after_the_delay() {
 	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 2).requestAccessPointShutdown);
 }
 
+/******************************** Requests waiting for their answer ********************************/
+
+// New credentials wait for their answer to leave: a retry that is due must not try them early (the attempt then started twice, and the hotspot could change channel before the phone had its answer)
+void test_no_retry_while_new_credentials_wait() {
+	inputs.hasSavedCredentials = true;
+	inputs.isAccessPointOn = true;
+	inputs.isScanWanted = true;
+	stepAt(1000);
+
+	// The request arrives: nothing starts while its answer leaves, and the hotspot stays on
+	inputs.hasNewCredentials = true;
+	inputs.isAttemptWaiting = true;
+	const WifiConnectionActions waiting = stepAt(1100);
+	TEST_ASSERT_FALSE(waiting.startAttempt);
+	TEST_ASSERT_TRUE(waiting.startAccessPoint);
+
+	// Then the attempt starts, once
+	inputs.isAttemptWaiting = false;
+	TEST_ASSERT_TRUE(requestAt(1100 + gizmo::CONNECT_ANSWER_DELAY_MS).startAttempt);
+	assertState(WifiConnectionPhase::Connecting, WifiStatus::Connecting);
+	TEST_ASSERT_FALSE(stepAt(1101 + gizmo::CONNECT_ANSWER_DELAY_MS).startAttempt);
+}
+
 /******************************** Scan during the retries ********************************/
 
 // The radio can't scan while it connects, so the setup page got an error whenever a retry of the saved network was under way (for example after moving house)
@@ -370,6 +393,7 @@ int main() {
 	RUN_TEST(test_times_out_when_the_old_link_never_drops);
 	RUN_TEST(test_restarts_the_attempt_on_a_new_request);
 	RUN_TEST(test_closes_the_hotspot_after_the_delay);
+	RUN_TEST(test_no_retry_while_new_credentials_wait);
 	RUN_TEST(test_pauses_the_retries_while_someone_scans);
 	RUN_TEST(test_never_pauses_new_credentials);
 	RUN_TEST(test_keeps_retrying_without_the_hotspot);

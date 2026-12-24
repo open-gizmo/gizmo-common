@@ -82,8 +82,8 @@ namespace gizmo {
 		// The link dropped
 		connection.phase = WifiConnectionPhase::Idle;
 
-		// Retry the saved network when it's time, keeping the hotspot available meanwhile
-		if (inputs.hasSavedCredentials && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
+		// Retry the saved network when it's time, keeping the hotspot available meanwhile (not while new credentials wait for their answer to leave: they are tried in a moment)
+		if (inputs.hasSavedCredentials && !inputs.isAttemptWaiting && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
 			beginAttempt(connection, inputs, actions);
 			return actions;
 		}

@@ -150,6 +150,14 @@ namespace {
 		return isDue;
 	}
 
+	// Check whether a connection request is still waiting for its answer to leave
+	bool isConnectionRequestWaiting() {
+		portENTER_CRITICAL(&credentialsMux);
+		const bool isWaiting = connectionRequest.isPending;
+		portEXIT_CRITICAL(&credentialsMux);
+		return isWaiting;
+	}
+
 	// Check whether a network is saved
 	bool hasSavedCredentials() {
 		portENTER_CRITICAL(&credentialsMux);
@@ -713,6 +721,7 @@ namespace gizmo {
 		inputs.now = millis();
 		inputs.isLinkUp = WiFi.status() == WL_CONNECTED;
 		inputs.isAttemptRequested = takeConnectionRequest();
+		inputs.isAttemptWaiting = isConnectionRequestWaiting();
 		inputs.hasNewCredentials = hasNewCredentials();
 		inputs.hasSavedCredentials = hasSavedCredentials();
 		inputs.isAccessPointOn = accessPointEnabled;

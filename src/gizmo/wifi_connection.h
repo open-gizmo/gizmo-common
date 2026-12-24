@@ -49,6 +49,7 @@ namespace gizmo {
 		uint32_t now;
 		bool isLinkUp; // The station is connected
 		bool isAttemptRequested; // The web app sent new credentials to try
+		bool isAttemptWaiting; // The web app sent new credentials, and its answer is still leaving
 		bool hasNewCredentials; // Credentials from the web app are waiting to be tried or saved
 		bool hasSavedCredentials;
 		bool isAccessPointOn;
