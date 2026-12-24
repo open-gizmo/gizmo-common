@@ -319,6 +319,12 @@ namespace {
 			return;
 		}
 
+		// Keep it if the Wi-Fi dropped again meanwhile
+		if (WiFi.status() != WL_CONNECTED) {
+			clearAccessPointShutdownRequest();
+			return;
+		}
+
 		// Stop the DNS server and the hotspot
 		if (dnsServer != nullptr) {
 			dnsServer->stop();
@@ -379,22 +385,6 @@ namespace {
 		return static_cast<uint8_t>(2 * (rssi + 100));
 	}
 
-	// Add a network to the list, once per name: a mesh or a repeater answers from several access points, and only the strongest counts
-	void addScannedNetwork(std::vector<ScannedNetwork> &networks, const ScannedNetwork &network) {
-		for (ScannedNetwork &knownNetwork : networks) {
-			if (knownNetwork.ssid != network.ssid) {
-				continue;
-			}
-
-			// Same name: keep the strongest signal
-			if (network.rssi > knownNetwork.rssi) {
-				knownNetwork = network;
-			}
-			return;
-		}
-		networks.push_back(network);
-	}
-
 	// Read the current scan results from the Wi-Fi stack
 	std::vector<ScannedNetwork> collectScannedNetworks(int networkCount) {
 		std::vector<ScannedNetwork> scannedNetworks;
@@ -414,7 +404,7 @@ namespace {
 			network.channel = WiFi.channel(index);
 			network.secured = WiFi.encryptionType(index) != WIFI_AUTH_OPEN;
 			network.quality = calculateSignalQuality(network.rssi);
-			addScannedNetwork(scannedNetworks, network);
+			scannedNetworks.push_back(network);
 		}
 
 		// Clear the scan results from the Wi-Fi stack to free memory, and return the networks
@@ -436,7 +426,7 @@ namespace {
 
 		// Read the results when a scan completes
 		WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
-			// Read the scan results outside the lock (an empty list if the scan failed)
+			// Read the scan results outside the lock
 			const int networkCount = WiFi.scanComplete();
 			std::vector<ScannedNetwork> scannedNetworks;
 			if (networkCount < 0) {
@@ -445,9 +435,11 @@ namespace {
 				scannedNetworks = collectScannedNetworks(networkCount);
 			}
 
-			// Swap the results into the cache and mark the scan as complete
+			// Swap the results into the cache and mark the scan as complete (a failed scan keeps the networks already found)
 			xSemaphoreTake(networksMutex, portMAX_DELAY);
-			cachedNetworks.swap(scannedNetworks);
+			if (networkCount >= 0) {
+				cachedNetworks.swap(scannedNetworks);
+			}
 			isScanInProgress = false;
 			xSemaphoreGive(networksMutex);
 		},
@@ -488,7 +480,7 @@ namespace {
 		return true;
 	}
 
-	// Check whether an earlier scan found networks
+	// Check whether an earlier scan found any network
 	bool hasCachedNetworks() {
 		if (networksMutex == nullptr) {
 			return false;
@@ -567,7 +559,7 @@ namespace {
 			// Someone is picking a network: pause the retries of the saved one, since the radio can't scan while it connects
 			holdRetriesForScan();
 
-			// Start a new scan if not already in progress (if the radio is still busy, the networks of the last scan are a better answer than an error)
+			// Start a new scan if not already in progress (the Wi-Fi refuses while it tries to connect: the networks already found are still good then)
 			if (!startAsyncScan() && !hasCachedNetworks()) {
 				gizmo::sendErrorResponse(request, 500, "wifi_scan_failed", "Unable to scan Wi-Fi networks.");
 				return;
@@ -579,29 +571,31 @@ namespace {
 		});
 	}
 
-	// Register POST /api/connect: try new credentials (saved only once they work)
+	// Try new credentials (POST /api/connect with { "ssid", "password" }), saved only once they work
+	void handleConnectBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+		// Read the JSON body
+		JsonDocument doc;
+		if (!gizmo::readJsonBody(request, data, len, index, total, doc)) {
+			return;
+		}
+
+		// Validate the credential fields (the password can be empty for open networks)
+		if (!validateCredentialField(request, "ssid", doc["ssid"], gizmo::WIFI_SSID_SIZE - 1, false) || !validateCredentialField(request, "password", doc["password"], gizmo::WIFI_PASSWORD_SIZE - 1, true)) {
+			return;
+		}
+
+		// Try the new credentials
+		queueConnectionAttempt(doc["ssid"].as<const char *>(), doc["password"].as<const char *>());
+
+		// Send the response with the updated connection status
+		JsonDocument responseDoc;
+		responseDoc["connectionStatus"] = static_cast<int>(wifiStatus);
+		gizmo::sendSuccessResponse(request, 200, &responseDoc);
+	}
+
+	// Register POST /api/connect: try new credentials
 	void setupConnectRoute(AsyncWebServer &server) {
-		server.on("/api/connect", HTTP_POST, [](AsyncWebServerRequest *request) {}, nullptr, [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-			// Read the JSON body
-			JsonDocument doc;
-			if (!gizmo::readJsonBody(request, data, len, index, total, doc)) {
-				return;
-			}
-
-			// Validate the credential fields (the password can be empty for open networks)
-			if (!validateCredentialField(request, "ssid", doc["ssid"], gizmo::WIFI_SSID_SIZE - 1, false)
-				|| !validateCredentialField(request, "password", doc["password"], gizmo::WIFI_PASSWORD_SIZE - 1, true)) {
-				return;
-			}
-
-			// Try the new credentials
-			queueConnectionAttempt(doc["ssid"].as<const char *>(), doc["password"].as<const char *>());
-
-			// Send the response with the updated connection status
-			JsonDocument responseDoc;
-			responseDoc["connectionStatus"] = static_cast<int>(wifiStatus);
-			gizmo::sendSuccessResponse(request, 200, &responseDoc);
-		});
+		server.on("/api/connect", HTTP_POST, gizmo::handleMissingBody, nullptr, handleConnectBody);
 
 		// OPTIONS request for preflighted requests
 		server.on("/api/connect", HTTP_OPTIONS, [](AsyncWebServerRequest *request) {

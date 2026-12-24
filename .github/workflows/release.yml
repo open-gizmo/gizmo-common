@@ -17,8 +17,9 @@ jobs:
 
   release:
     name: Release 📦
-    # Release only after the tests pass
+    # Release only after the tests pass, and from main only when started by hand (a run on another branch just runs the tests)
     needs: test
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     # Push the version tag of a manual run and create the GitHub Release

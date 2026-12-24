@@ -34,10 +34,11 @@ const password = ref('');
 const isPasswordDialogVisible = ref(false);
 const isLoading = ref(false);
 
-// Networks found by the device, strongest first
+// Networks found by the device, strongest first (a network with several access points, like a mesh, is listed once per access point by the scan: only its strongest one is kept)
 const networks = computed(() => {
     const scannedNetworks = Array.isArray(gizmoStore.value.networksList) ? gizmoStore.value.networksList : [];
-    return [...scannedNetworks].sort((first, second) => second.quality - first.quality);
+    const sortedNetworks = [...scannedNetworks].sort((first, second) => second.quality - first.quality);
+    return sortedNetworks.filter((network, index) => sortedNetworks.findIndex(({ ssid }) => ssid === network.ssid) === index);
 });
 
 // Refresh the list of networks found by the device

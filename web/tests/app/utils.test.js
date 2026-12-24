@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime';
+import { FetchError } from 'ofetch';
 import { fetchEsp, getDevice, getNetworks, readData } from '~/composables/useGizmoApi.js';
 import { handleBackendErrors, splitUptime } from '~/composables/useGizmoUtils.js';
 
@@ -59,24 +60,18 @@ describe('handleBackendErrors', () => {
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Device busy', 'Could not save']);
     });
 
-    // A device that doesn't answer used to show the raw message of the request ('[POST] "/api/settings": <no response> Failed to fetch'), in English in every language
-    it('says that the device did not answer', async () => {
-        const error = await $fetch('http://127.0.0.1:1/api/settings', { method: 'POST' }).catch(networkError => networkError);
+    // A request that got no answer used to show the developer message of the library ('[GET] "/api/visits": <no response> Failed to fetch')
+    it('shows the default message for a request without an answer', () => {
+        const error = new FetchError('[POST] "/api/connect": <no response> Failed to fetch');
         handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
-        expect(dialogs[0].message).toContain('The device didn\'t answer.');
+        handleBackendErrors({ error, showDialog: true });
+        expect(dialogs.map(dialog => dialog.message)).toEqual(['Could not save', 'An error occurred']);
     });
 
-    // An HTTP error without a body of the firmware has only a technical message, so the default one is shown
-    it('shows the default message for an HTTP error without a body', () => {
-        const error = Object.assign(new Error('[POST] "/api/settings": 500 Internal Server Error'), { name: 'FetchError', response: { status: 500 } });
-        handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
-        expect(dialogs[0].message).toBe('Could not save');
-    });
-
-    // The app's own errors are already written for the user
-    it('shows the message of an error of the app', () => {
-        handleBackendErrors({ error: new Error('The Wi-Fi credentials are wrong'), defaultMessage: 'Could not connect', showDialog: true });
-        expect(dialogs[0].message).toBe('The Wi-Fi credentials are wrong');
+    // The errors the app throws itself are already in the user's words
+    it('keeps the message of the errors of the app', () => {
+        handleBackendErrors({ error: new Error('The device sent an answer the app could not read.'), defaultMessage: 'Could not save', showDialog: true });
+        expect(dialogs[0].message).toBe('The device sent an answer the app could not read.');
     });
 
     // Without showDialog, the error is only logged

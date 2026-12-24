@@ -45,24 +45,18 @@ const translateErrorId = errorId => {
     return translationKey ? translate(translationKey) : '';
 };
 
-// Check if a request failed without any answer from the device (it's off, out of range, or changing network)
-export const isNetworkError = error => {
-    return error?.name === 'FetchError' && !error.response;
-};
-
-// Get the message of an error raised by the app itself (the message of a failed request is technical and in English, such as "[POST] "/api/settings": <no response> Failed to fetch", so it's only logged)
-const getRuntimeErrorMessage = error => {
-    if (isNetworkError(error)) return translate('gizmo.api.deviceUnreachable');
-    return error instanceof Error && error.name !== 'FetchError' ? error.message : '';
-};
+// Check if an error comes from the request itself: no answer, a timeout, or an error status (its message is written for developers, in English: '[POST] "/api/connect": <no response> Failed to fetch')
+export const isRequestError = error => error?.name === 'FetchError';
 
 // Handle backend errors with a shared message strategy
 export const handleBackendErrors = ({ error, defaultMessage = '', showDialog = false }) => {
     const backendErrorPayload = error?.response?._data || error?.data || error?.response?.data || null;
     const backendErrorMessage = backendErrorPayload?.errorMessage || '';
     const backendErrorTranslated = translateErrorId(backendErrorPayload?.errorId);
-    const resolvedMessage = backendErrorTranslated || backendErrorMessage || getRuntimeErrorMessage(error) || defaultMessage || translate('gizmo.common.genericError');
-    const resolvedLogMessage = backendErrorMessage || error?.message || defaultMessage || translate('gizmo.common.genericError');
+    const runtimeErrorMessage = error instanceof Error ? error.message : '';
+    const readableErrorMessage = isRequestError(error) ? '' : runtimeErrorMessage; // The app's own errors are already translated
+    const resolvedMessage = backendErrorTranslated || backendErrorMessage || readableErrorMessage || defaultMessage || translate('gizmo.common.genericError');
+    const resolvedLogMessage = backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
 
     // Show a user-friendly error dialog if requested
     if (showDialog) {

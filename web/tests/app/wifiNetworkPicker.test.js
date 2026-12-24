@@ -105,6 +105,19 @@ describe('WifiNetworkPicker', () => {
         expect(scanCount).toBe(0);
     });
 
+    // A mesh shows up once per access point in the scan: the list used to repeat the name, and to keep ghost rows after the next scan
+    it('lists a network with several access points once, with its strongest signal', async () => {
+        useGizmoStore().value.networksList = [
+            { ssid: 'Mesh Home', signal: -80, quality: 40, channel: 1, secured: true },
+            ...scannedNetworks,
+            { ssid: 'Mesh Home', signal: -52, quality: 96, channel: 11, secured: true }
+        ];
+        const wrapper = await mountPicker();
+        const meshRows = wrapper.findAll('button').filter(button => button.text().includes('Mesh Home'));
+        expect(meshRows).toHaveLength(1);
+        expect(meshRows[0].text()).toContain('96');
+    });
+
     // Open networks used to need a password before the Connect button worked, so they could never be joined
     it('connects to an open network without asking for a password', async () => {
         const wrapper = await mountPicker();
