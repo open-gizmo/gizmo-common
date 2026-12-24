@@ -244,6 +244,30 @@ describe('GizmoDeviceCard', () => {
         expect(findRowButton(wrapper, 'Restart')).toBeUndefined();
     });
 
+    // A device that never came back (another address, or its setup hotspot) used to show its old details again, as if all were well
+    it('says when a restarted device does not come back', async () => {
+        const wrapper = await mountCard();
+        vi.useFakeTimers();
+
+        try {
+            // Restart a device that stops answering
+            isDeviceAvailable = false;
+            await findRowButton(wrapper, 'Restart').trigger('click');
+            await vi.advanceTimersByTimeAsync(500);
+            await confirmInDialog('Restart the device?');
+
+            // Let every check fail
+            await vi.advanceTimersByTimeAsync(120000);
+        } finally {
+            vi.useRealTimers();
+        }
+
+        // Expect the error state with a way to try again, and none of the old details
+        await vi.waitFor(() => expect(wrapper.text()).toContain('Couldn\'t read the device'));
+        expect(wrapper.text()).not.toContain('192.168.1.42');
+        expect(findRowButton(wrapper, 'Try again')).toBeDefined();
+    });
+
     // Forget network: a confirmation that says the setup hotspot comes back, then the request
     it('forgets the network only after the confirmation', async () => {
         const wrapper = await mountCard();

@@ -9,6 +9,10 @@ What changed in each release. New notes go under **Unreleased** while the work i
 - Wi-Fi setup: the scan works while the device is looking for a saved network that is gone, for example after moving house. The retries of the saved network pause for a minute while someone looks for a network on the hotspot, and `/api/networks` answers with the last networks it knows instead of an error when the radio is busy.
 - Wi-Fi setup: a mesh or a repeater shows up once in the list of networks, with its strongest signal.
 - Wi-Fi setup: credentials sent while another attempt was ending could be lost, or saved without being tried.
+- Web layer: the setup keeps checking the connection when the phone loses the device for a moment, as it does when the hotspot changes channel. It used to stop with "Failed to fetch" although the device connected. If the device never answers again, the page says to look for it on the new network, and a device that went back to its old network reads as a failure.
+- Web layer: a device that doesn't answer shows "The device didn't answer. Check that it's on and on the same network, then try again." instead of a technical message in English. The new `isNetworkError(error)` tells these errors apart.
+- Web layer: requests give up after 10 seconds. A gadget with a slower route passes its own `timeout` to `fetchEsp()` (calls with a `responseType` have no limit, as before).
+- Web layer: a device that doesn't come back after a restart shows "Couldn't read the device" with a button to try again, not its old details.
 
 ## v2.7.1 - 2026-11-25
 

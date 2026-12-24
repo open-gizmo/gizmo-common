@@ -29,6 +29,8 @@
             "wifiWrongCredentials": "Le credenziali Wi-Fi sono errate oppure la rete non è disponibile.",
             "wifiUnknownStatus": "Il dispositivo ha restituito uno stato di connessione Wi-Fi sconosciuto.",
             "wifiTimeout": "Il dispositivo non ha completato la connessione Wi-Fi in tempo.",
+            "wifiUnreachable": "Il dispositivo ha smesso di rispondere, quindi potrebbe essere già su {ssid}. Connettiti a {ssid} e apri lì il dispositivo. Se non c'è, entra nel suo hotspot di configurazione e riprova.",
+            "deviceUnreachable": "Il dispositivo non ha risposto. Controlla che sia acceso e sulla stessa rete, poi riprova.",
             "wifiFailed": "Connessione al Wi-Fi non riuscita",
             "wifiConnectError": "Si è verificato un errore durante la connessione alla rete Wi-Fi",
             "backendErrors": {

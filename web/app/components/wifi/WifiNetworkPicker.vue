@@ -25,7 +25,8 @@ const props = defineProps({
     confirmMessageKey: { type: String, required: true }
 });
 
-const AUTO_RETRY_DELAY = 3000; // Time the device needs to finish its first scan
+const AUTO_RETRY_DELAY = 3000; // Time the device needs to finish a scan
+const MAX_AUTO_RETRIES = 3; // Automatic scans after the first one (the device may first have to stop looking for its old network, then scan)
 const { t } = useI18n();
 const gizmoStore = useGizmoStore();
 const selectedNetwork = ref(null);
@@ -69,16 +70,26 @@ const scanNetworksQuietly = async () => {
     }
 };
 
-// Scan when the page opens, then once more by itself if the list is still empty (the first scan after boot comes back empty while the device is still scanning)
+// Scan again by itself after a few seconds while the list is empty (the first scan after boot comes back empty while the device is still scanning)
 let autoRetryTimer = null;
+let autoRetryCount = 0;
 let isUnmounted = false;
-onMounted(async () => {
-    // Scan right away if no network is known yet
-    if (!networks.value.length) await scanNetworksQuietly();
+const scheduleAutoRetry = () => {
+    // Stop once a network is known, after a few tries, or when the page was left meanwhile
+    if (networks.value.length || autoRetryCount >= MAX_AUTO_RETRIES || isUnmounted) return;
 
-    // Try once more after a few seconds, unless the page was left meanwhile
-    if (networks.value.length || isUnmounted) return;
-    autoRetryTimer = setTimeout(scanNetworksQuietly, AUTO_RETRY_DELAY);
+    // Scan, then see if another try is needed
+    autoRetryTimer = setTimeout(async () => {
+        autoRetryCount += 1;
+        await scanNetworksQuietly();
+        scheduleAutoRetry();
+    }, AUTO_RETRY_DELAY);
+};
+
+// Scan when the page opens, if no network is known yet
+onMounted(async () => {
+    if (!networks.value.length) await scanNetworksQuietly();
+    scheduleAutoRetry();
 });
 
 // Stop the retry when leaving the page

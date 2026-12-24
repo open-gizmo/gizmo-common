@@ -45,14 +45,24 @@ const translateErrorId = errorId => {
     return translationKey ? translate(translationKey) : '';
 };
 
+// Check if a request failed without any answer from the device (it's off, out of range, or changing network)
+export const isNetworkError = error => {
+    return error?.name === 'FetchError' && !error.response;
+};
+
+// Get the message of an error raised by the app itself (the message of a failed request is technical and in English, such as "[POST] "/api/settings": <no response> Failed to fetch", so it's only logged)
+const getRuntimeErrorMessage = error => {
+    if (isNetworkError(error)) return translate('gizmo.api.deviceUnreachable');
+    return error instanceof Error && error.name !== 'FetchError' ? error.message : '';
+};
+
 // Handle backend errors with a shared message strategy
 export const handleBackendErrors = ({ error, defaultMessage = '', showDialog = false }) => {
     const backendErrorPayload = error?.response?._data || error?.data || error?.response?.data || null;
     const backendErrorMessage = backendErrorPayload?.errorMessage || '';
     const backendErrorTranslated = translateErrorId(backendErrorPayload?.errorId);
-    const runtimeErrorMessage = error instanceof Error ? error.message : '';
-    const resolvedMessage = backendErrorTranslated || backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
-    const resolvedLogMessage = backendErrorMessage || runtimeErrorMessage || defaultMessage || translate('gizmo.common.genericError');
+    const resolvedMessage = backendErrorTranslated || backendErrorMessage || getRuntimeErrorMessage(error) || defaultMessage || translate('gizmo.common.genericError');
+    const resolvedLogMessage = backendErrorMessage || error?.message || defaultMessage || translate('gizmo.common.genericError');
 
     // Show a user-friendly error dialog if requested
     if (showDialog) {
