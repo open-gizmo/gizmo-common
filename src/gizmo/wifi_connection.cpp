@@ -55,6 +55,16 @@ namespace gizmo {
 		// Not connected
 		actions.stopMdns = true;
 
+		// Someone on the hotspot is picking a network: leave the radio free to scan, and try the saved network again later (never at boot: the hotspot opens only once the saved network failed)
+		const bool isTryingNewCredentials = connection.isAttemptWithNewCredentials || inputs.hasNewCredentials;
+		if (inputs.isScanWanted && inputs.isAccessPointOn && !isTryingNewCredentials) {
+			actions.stopAttempt = isWifiAttemptInProgress(connection);
+			connection.phase = WifiConnectionPhase::Idle;
+			connection.retryDelay = 0;
+			actions.startAccessPoint = true;
+			return actions;
+		}
+
 		// Poll the current attempt until it succeeds or times out (the elapsed time stays right across a millis() rollover)
 		if (isWifiAttemptInProgress(connection)) {
 			if (inputs.now - connection.attemptStartedAt >= WIFI_CONNECT_TIMEOUT_MS) {
@@ -79,6 +89,20 @@ namespace gizmo {
 		}
 		actions.startAccessPoint = true;
 		return actions;
+	}
+
+	// Ask for something that waits a moment (asking again doesn't make it wait longer)
+	void requestLater(DelayedRequest &request, uint32_t now) {
+		if (request.isPending) {
+			return;
+		}
+		request.requestedAt = now;
+		request.isPending = true;
+	}
+
+	// Check whether a request has waited long enough (the elapsed time stays right across a millis() rollover)
+	bool isRequestDue(const DelayedRequest &request, uint32_t now, uint32_t delay) {
+		return request.isPending && now - request.requestedAt >= delay;
 	}
 
 	// Check whether an attempt is under way

@@ -4,6 +4,12 @@ What changed in each release. New notes go under **Unreleased** while the work i
 
 ## Unreleased
 
+- **Security:** a request body sent with chunked encoding, or longer than the size it declares, is now refused with `request_body_too_large`. It used to be written past the end of its buffer, so anyone on the network, or on the open setup hotspot, could crash the device. Update every gadget that uses the web API.
+- Wi-Fi setup: the hotspot stays on for 3 more seconds after the setup page asked for the result, so "Device connected" reaches the phone. It used to close while the answer was still on its way. Changing network from the local network waits half a second for the same reason.
+- Wi-Fi setup: the scan works while the device is looking for a saved network that is gone, for example after moving house. The retries of the saved network pause for a minute while someone looks for a network on the hotspot, and `/api/networks` answers with the last networks it knows instead of an error when the radio is busy.
+- Wi-Fi setup: a mesh or a repeater shows up once in the list of networks, with its strongest signal.
+- Wi-Fi setup: credentials sent while another attempt was ending could be lost, or saved without being tried.
+
 ## v2.7.1 - 2026-11-25
 
 - Web layer: "WiFi" is now spelled "Wi-Fi" in English and Italian: the tab, the page title, the password field, the connect dialog and the error. A gadget that checks the tab's label in its tests (`layerPages.test.js`) expects `Wi-Fi` after the update. The serial log says Wi-Fi too.

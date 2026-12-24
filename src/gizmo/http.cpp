@@ -3,6 +3,8 @@
 // Web API helpers, only available on Arduino targets (native test builds skip them)
 #ifdef ARDUINO
 
+#include "request_body.h"
+
 namespace {
 	constexpr const char *DEFAULT_CORS_HEADERS = "Content-Type";
 	constexpr const char *DEFAULT_CORS_METHODS = "GET, POST, OPTIONS";
@@ -155,6 +157,12 @@ namespace gizmo {
 		// If the first chunk was rejected, ignore the rest of the body (the error response was already sent)
 		if (request->_tempObject == nullptr) {
 			return { RequestBodyState::Ignored, nullptr, 0 };
+		}
+
+		// Refuse a body longer than the size it declared, which would be written past the end of the buffer (chunked encoding declares no size at all)
+		if (!isChunkInsideBody(len, index, total)) {
+			releaseRequestBody(request);
+			return { RequestBodyState::TooLarge, nullptr, 0 };
 		}
 
 		// Copy the current chunk into the allocated memory

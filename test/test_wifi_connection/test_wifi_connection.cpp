@@ -58,7 +58,7 @@ namespace {
 // Start each test from a fresh boot: no network, nothing saved, hotspot off
 void setUp() {
 	connection = WifiConnection();
-	inputs = { 0, false, false, false, false, false, false };
+	inputs = { 0, false, false, false, false, false, false, false };
 }
 
 // Nothing to clean up after each test
@@ -257,6 +257,90 @@ void test_closes_the_hotspot_after_the_delay() {
 	TEST_ASSERT_FALSE(stepAt(2000 + gizmo::ACCESS_POINT_SHUTDOWN_DELAY_MS + 2).requestAccessPointShutdown);
 }
 
+/******************************** Scan during the retries ********************************/
+
+// The radio can't scan while it connects, so the setup page got an error whenever a retry of the saved network was under way (for example after moving house)
+void test_pauses_the_retries_while_someone_scans() {
+	// The saved network isn't there: the first attempt fails and the hotspot opens
+	inputs.hasSavedCredentials = true;
+	stepAt(0);
+	TEST_ASSERT_TRUE(stepAt(gizmo::WIFI_CONNECT_TIMEOUT_MS).startAccessPoint);
+	inputs.isAccessPointOn = true;
+
+	// The next retry starts, then someone asks for the networks: the retry stops
+	const uint32_t retryAt = gizmo::WIFI_CONNECT_TIMEOUT_MS + gizmo::WIFI_RETRY_INTERVAL_MS;
+	TEST_ASSERT_TRUE(stepAt(retryAt).startAttempt);
+	inputs.isScanWanted = true;
+	const WifiConnectionActions paused = stepAt(retryAt + 1000);
+	TEST_ASSERT_TRUE(paused.stopAttempt);
+	TEST_ASSERT_FALSE(paused.hasFailed);
+	assertState(WifiConnectionPhase::Idle, WifiStatus::Disconnected);
+
+	// No retry while the pause lasts, and the attempt is stopped only once
+	for (uint32_t now = retryAt + 2000; now <= retryAt + 50000; now += 1000) {
+		const WifiConnectionActions actions = stepAt(now);
+		TEST_ASSERT_FALSE(actions.startAttempt);
+		TEST_ASSERT_FALSE(actions.stopAttempt);
+		TEST_ASSERT_TRUE(actions.startAccessPoint);
+	}
+
+	// The saved network is tried again as soon as the pause is over
+	inputs.isScanWanted = false;
+	TEST_ASSERT_TRUE(stepAt(retryAt + 51000).startAttempt);
+}
+
+// A network picked on the setup page is tried right away, and its attempt never stops for a scan
+void test_never_pauses_new_credentials() {
+	inputs.hasSavedCredentials = true;
+	inputs.isAccessPointOn = true;
+	inputs.isScanWanted = true;
+	TEST_ASSERT_TRUE(requestAt(1000).startAttempt);
+	TEST_ASSERT_FALSE(stepAt(2000).stopAttempt);
+	assertState(WifiConnectionPhase::Connecting, WifiStatus::Connecting);
+
+	// The attempt works
+	inputs.isLinkUp = true;
+	TEST_ASSERT_TRUE(stepAt(3000).saveNewCredentials);
+	assertState(WifiConnectionPhase::Connected, WifiStatus::Connected);
+}
+
+// With the hotspot off nobody is on the setup page (the Wi-Fi dropped after a scan from the web app), so the retries go on
+void test_keeps_retrying_without_the_hotspot() {
+	inputs.hasSavedCredentials = true;
+	inputs.isScanWanted = true;
+	TEST_ASSERT_TRUE(stepAt(0).startAttempt);
+	TEST_ASSERT_FALSE(stepAt(1000).stopAttempt);
+	assertState(WifiConnectionPhase::Connecting, WifiStatus::Disconnected);
+}
+
+/******************************** Delayed requests ********************************/
+
+// Closing the hotspot in the same moment the setup page asked for the result could cut off the answer
+void test_waits_before_a_delayed_request_is_due() {
+	gizmo::DelayedRequest request;
+	TEST_ASSERT_FALSE(gizmo::isRequestDue(request, 5000, 3000));
+	gizmo::requestLater(request, 5000);
+	TEST_ASSERT_FALSE(gizmo::isRequestDue(request, 5000, 3000));
+	TEST_ASSERT_FALSE(gizmo::isRequestDue(request, 7999, 3000));
+	TEST_ASSERT_TRUE(gizmo::isRequestDue(request, 8000, 3000));
+}
+
+// A page that keeps asking doesn't put the request off forever
+void test_asking_again_keeps_the_first_time() {
+	gizmo::DelayedRequest request;
+	gizmo::requestLater(request, 5000);
+	gizmo::requestLater(request, 7000);
+	TEST_ASSERT_TRUE(gizmo::isRequestDue(request, 8000, 3000));
+}
+
+// The wait stays right when millis() wraps around
+void test_delayed_request_across_the_millis_rollover() {
+	gizmo::DelayedRequest request;
+	gizmo::requestLater(request, 0xFFFFFF00UL);
+	TEST_ASSERT_FALSE(gizmo::isRequestDue(request, 0x00000100UL, 3000));
+	TEST_ASSERT_TRUE(gizmo::isRequestDue(request, 0x00000AB8UL, 3000));
+}
+
 /******************************** millis() rollover ********************************/
 
 // The timeouts stay right when millis() wraps around (after about 49.7 days)
@@ -286,6 +370,12 @@ int main() {
 	RUN_TEST(test_times_out_when_the_old_link_never_drops);
 	RUN_TEST(test_restarts_the_attempt_on_a_new_request);
 	RUN_TEST(test_closes_the_hotspot_after_the_delay);
+	RUN_TEST(test_pauses_the_retries_while_someone_scans);
+	RUN_TEST(test_never_pauses_new_credentials);
+	RUN_TEST(test_keeps_retrying_without_the_hotspot);
+	RUN_TEST(test_waits_before_a_delayed_request_is_due);
+	RUN_TEST(test_asking_again_keeps_the_first_time);
+	RUN_TEST(test_delayed_request_across_the_millis_rollover);
 	RUN_TEST(test_times_out_across_the_millis_rollover);
 	return UNITY_END();
 }
