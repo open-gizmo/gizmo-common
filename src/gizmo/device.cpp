@@ -3,6 +3,7 @@
 #ifdef ARDUINO
 
 #include <WiFi.h>
+#include <esp_timer.h>
 
 #include "http.h"
 #include "log.h"
@@ -89,7 +90,7 @@ namespace {
 		// Add the project details and the health of the device
 		doc["name"] = deviceInfo.name;
 		doc["version"] = deviceInfo.version;
-		doc["uptimeSeconds"] = millis() / 1000;
+		doc["uptimeSeconds"] = static_cast<uint32_t>(esp_timer_get_time() / 1000000); // Not millis(), which starts again from zero after 49 days
 		doc["freeHeap"] = ESP.getFreeHeap();
 
 		// Add the saved network and the hotspot state
