@@ -4,6 +4,18 @@ What changed in each release. New notes go under **Unreleased** while the work i
 
 ## Unreleased
 
+- **Security fix, update every gadget:** the size of a request body is now checked at every step, not only against the length the request announces. A malformed request could corrupt the memory of the device and crash it. A body sent without its length (`Transfer-Encoding: chunked`) now gets `request_body_too_large`. Gadgets have nothing to change besides the version.
+- Wi-Fi setup: the page keeps asking for the result when the device doesn't answer for a while (its hotspot changes channel while it connects, so the phone can drop off). The first lost request used to end the setup with an error, even when the device had connected. After a minute without the device, it explains how to tell if it worked.
+- Wi-Fi setup: a wrong password for a new network doesn't read as a success anymore when the device has already gone back to its saved one.
+- Wi-Fi setup: the hotspot stays on for 3 seconds after the result, so the phone gets the answer before it closes. Changing network from the local network waits half a second for the same reason.
+- Wi-Fi setup: the scan works while the device is looking for a saved network that is gone, for example after moving house. The retries of the saved network pause for a minute while someone looks for a network on the hotspot, and the page scans up to three more times by itself while the list is empty.
+- Wi-Fi setup: credentials sent while another attempt was ending could be lost, or saved without being tried.
+- Wi-Fi list: a network with several access points (a mesh, a repeater) is listed once, with its strongest signal. A scan that fails, or can't start while the device connects, keeps the networks already found.
+- Web layer: a request that gets no answer shows the message of the action that failed (or the generic one), not the technical one of the browser ("[POST] ... <no response> Failed to fetch").
+- Web layer: requests give up after 10 seconds. A gadget with a slower route passes its own `timeout` to `fetchEsp()` (calls with a `responseType` have no limit, as before).
+- Web layer: a device that doesn't come back after a restart shows "Couldn't read the device" with a button to try again, not its old details.
+- New `gizmo::handleMissingBody`: pass it as the request handler of a route that reads a JSON body, in place of an empty function, and a request without a body gets a 400 `invalid_json` instead of a plain text 501. The Wi-Fi setup already uses it.
+
 ## v2.7.1 - 2026-11-25
 
 - Web layer: "WiFi" is now spelled "Wi-Fi" in English and Italian: the tab, the page title, the password field, the connect dialog and the error. A gadget that checks the tab's label in its tests (`layerPages.test.js`) expects `Wi-Fi` after the update. The serial log says Wi-Fi too.

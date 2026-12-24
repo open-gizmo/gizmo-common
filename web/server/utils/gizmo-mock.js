@@ -107,7 +107,7 @@ export const readMockJsonBody = async event => {
 
     // The body must fit the firmware buffer
     if (byteLength(rawBody) > MAX_REQUEST_BODY_SIZE) {
-        throw new EspMockError(413, 'request_body_too_large', 'Request body too large');
+        throw new EspMockError(413, 'request_body_too_large', 'Request body too large, or sent without its length');
     }
 
     // The body must be valid JSON

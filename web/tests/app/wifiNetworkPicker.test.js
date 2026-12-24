@@ -25,7 +25,7 @@ const scannedNetworks = [
     { ssid: 'Warehouse Guest', signal: -71, quality: 58, channel: 1, secured: false }
 ];
 
-// The scans the device answered, and what the next ones return
+// The scans the device answered, and what the next ones return (null is a scan that fails)
 let scanCount;
 let scanAnswers;
 
@@ -34,6 +34,7 @@ const registerScanEndpoint = () => {
     registerEndpoint('/api/networks', () => {
         const networks = scanAnswers[Math.min(scanCount, scanAnswers.length - 1)];
         scanCount += 1;
+        if (!networks) throw createError({ statusCode: 500, data: { errorId: 'wifi_scan_failed', errorMessage: 'Unable to scan Wi-Fi networks.', data: null } });
         return { errorId: null, errorMessage: null, data: { networks } };
     });
 };
@@ -85,12 +86,36 @@ describe('WifiNetworkPicker', () => {
         expect(scanCount).toBe(2);
     });
 
+    // While the device looks for a saved network that is gone (it moved house), the first scan fails and the second one only starts: the page used to stop there, on an empty list
+    it('keeps trying when the device cannot scan yet', async () => {
+        // Fail the first scan and the retry of the request itself (ofetch asks twice), then answer empty while the scan runs
+        scanAnswers = [null, null, [], scannedNetworks];
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const wrapper = await mountPicker();
+        await vi.waitFor(() => expect(wrapper.text()).toContain('Office Fiber'), { timeout: 10000 });
+        expect(scanCount).toBe(4);
+        expect(messages).toHaveLength(0);
+    });
+
     // Known networks need no scan when the page opens
     it('does not scan again when the networks are known', async () => {
         useGizmoStore().value.networksList = scannedNetworks;
         const wrapper = await mountPicker();
         expect(wrapper.text()).toContain('Warehouse Guest');
         expect(scanCount).toBe(0);
+    });
+
+    // A mesh shows up once per access point in the scan: the list used to repeat the name, and to keep ghost rows after the next scan
+    it('lists a network with several access points once, with its strongest signal', async () => {
+        useGizmoStore().value.networksList = [
+            { ssid: 'Mesh Home', signal: -80, quality: 40, channel: 1, secured: true },
+            ...scannedNetworks,
+            { ssid: 'Mesh Home', signal: -52, quality: 96, channel: 11, secured: true }
+        ];
+        const wrapper = await mountPicker();
+        const meshRows = wrapper.findAll('button').filter(button => button.text().includes('Mesh Home'));
+        expect(meshRows).toHaveLength(1);
+        expect(meshRows[0].text()).toContain('96');
     });
 
     // Open networks used to need a password before the Connect button worked, so they could never be joined

@@ -29,6 +29,7 @@
             "wifiWrongCredentials": "The Wi-Fi credentials are wrong or the network is unavailable.",
             "wifiUnknownStatus": "The device returned an unknown Wi-Fi connection status.",
             "wifiTimeout": "The device did not finish connecting to Wi-Fi in time.",
+            "wifiDeviceLost": "The app lost the device while it was connecting. Wait two minutes: if its hotspot is gone by then, it worked, so connect this phone to the same network and open the device from there. If the hotspot is still there, join it again and retry.",
             "wifiFailed": "Failed to connect to Wi-Fi",
             "wifiConnectError": "An error occurred while connecting to the Wi-Fi network",
             "backendErrors": {

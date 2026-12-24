@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { registerEndpoint } from '@nuxt/test-utils/runtime';
+import { mockNuxtImport, registerEndpoint } from '@nuxt/test-utils/runtime';
+import { FetchError } from 'ofetch';
 import { fetchEsp, getDevice, getNetworks, readData } from '~/composables/useGizmoApi.js';
 import { handleBackendErrors, splitUptime } from '~/composables/useGizmoUtils.js';
 
@@ -10,6 +11,10 @@ vi.mock('@brumaombra/ui-vintage/message-dialog', () => ({
         dialogs.push(options);
     }
 }));
+
+// Requests go to this function when a test sets it, and to the real one otherwise
+const requests = vi.hoisted(() => ({ handler: null }));
+mockNuxtImport('$fetch', original => (...parameters) => (requests.handler || original)(...parameters));
 
 // Errors of the device: one dialog, with the translated message when the error ID is known
 describe('handleBackendErrors', () => {
@@ -55,6 +60,20 @@ describe('handleBackendErrors', () => {
         expect(dialogs.map(dialog => dialog.message)).toEqual(['Device busy', 'Could not save']);
     });
 
+    // A request that got no answer used to show the developer message of the library ('[GET] "/api/visits": <no response> Failed to fetch')
+    it('shows the default message for a request without an answer', () => {
+        const error = new FetchError('[POST] "/api/connect": <no response> Failed to fetch');
+        handleBackendErrors({ error, defaultMessage: 'Could not save', showDialog: true });
+        handleBackendErrors({ error, showDialog: true });
+        expect(dialogs.map(dialog => dialog.message)).toEqual(['Could not save', 'An error occurred']);
+    });
+
+    // The errors the app throws itself are already in the user's words
+    it('keeps the message of the errors of the app', () => {
+        handleBackendErrors({ error: new Error('The device sent an answer the app could not read.'), defaultMessage: 'Could not save', showDialog: true });
+        expect(dialogs[0].message).toBe('The device sent an answer the app could not read.');
+    });
+
     // Without showDialog, the error is only logged
     it('shows no dialog unless asked', () => {
         handleBackendErrors({ error: new Error('Offline') });
@@ -65,9 +84,10 @@ describe('handleBackendErrors', () => {
 
 // The request wrapper: the device address comes from the runtime config
 describe('fetchEsp', () => {
-    // Put the runtime config back between tests
+    // Put the runtime config and the requests back between tests
     afterEach(() => {
         useRuntimeConfig().public.espBaseUrl = '';
+        requests.handler = null;
     });
 
     // Without a base address the request goes to the same origin (the mock routes of the dev server, or the device itself)
@@ -94,6 +114,15 @@ describe('fetchEsp', () => {
     it('leaves error answers to ofetch', async () => {
         registerEndpoint('/api/broken', () => new Response('<html>Server error</html>', { status: 500, headers: { 'Content-Type': 'text/html' } }));
         await expect(fetchEsp('/api/broken')).rejects.toMatchObject({ statusCode: 500 });
+    });
+
+    // A device that went silent used to leave the page busy until the browser gave up, minutes later
+    it('gives up on a device that never answers, unless the caller sets its own timeout', async () => {
+        requests.handler = vi.fn(async () => ({}));
+        await fetchEsp('/api/config');
+        await fetchEsp('/api/check-connection', { timeout: 5000 });
+        await fetchEsp('/api/snapshot', { responseType: 'blob' });
+        expect(requests.handler.mock.calls.map(([, options]) => options.timeout)).toEqual([10000, 5000, undefined]);
     });
 
     // A caller's own onResponse hook still runs, after the check
