@@ -6,6 +6,6 @@
 
 # Node and the Nuxt layer
 node_modules
-web/.nuxt
-web/.output
-web/.data
+.nuxt
+.output
+.data

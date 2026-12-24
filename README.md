@@ -169,7 +169,8 @@ The library is split into focused modules under `src/gizmo/`:
 - Never blocks the main loop: it connects, retries, and opens an open setup hotspot whenever there's no working network.
 - New credentials are tried first and saved only once they connect. If they fail, the device goes back to the saved network.
 - The hotspot turns itself off 5 seconds after the setup page has seen the connection succeed (so the answer reaches the phone), or 2 minutes after the Wi-Fi comes back.
-- A scan never gets in the way of a connection attempt, and the other way around: a scan asked while the device tries its saved network waits for the attempt to end, and the next attempt waits for the scan.
+- The hotspot moves to the channel of the router when the device connects, so a phone on it can drop off for a few seconds: the setup page keeps asking for the result for a minute before it gives up.
+- A scan and a connection attempt never get in each other's way, because the radio can't scan while it connects. While someone on the hotspot looks for a network, the retries of the saved one pause for a minute. Otherwise, a scan waits for the attempt to end, and the next attempt waits for the scan.
 - Only clients connected through the hotspot are redirected to the setup page. Clients on the normal network are never redirected (unless that network uses the hotspot's own addresses, 192.168.4.x: then the device can't tell them apart, and treats them as hotspot clients until the hotspot closes).
 - The saved network lives in its own `Preferences` namespace, apart from the project's settings.
 
@@ -179,7 +180,7 @@ The Wi-Fi API the setup page talks to:
 | --- | --- | --- |
 | `GET /api/networks` | Starts a scan in the background and answers at once, with the networks of the last one (none after boot). Then poll `GET /api/networks?scan=0`, which starts nothing, until `isScanning` is `false` | `{ isScanning, networks: [{ ssid, signal, quality, channel, secured }] }`, each network once with its strongest access point |
 | `POST /api/connect` | `{ ssid, password }` (empty password for open networks, up to 32 and 64 characters) | `{ connectionStatus }` |
-| `GET /api/check-connection` | Poll after `connect` until the status is not `2` | `{ connectionStatus, ssid, ip, hostname }` (the last three once connected) |
+| `GET /api/check-connection` | Poll after `connect` until the status is not `2`. A poll without an answer means nothing (the hotspot changes channel while the device connects), so keep polling. If `ssid` isn't the network you asked for, the new one didn't work and the device is back on the old one | `{ connectionStatus, ssid, ip, hostname }` (the last three once connected) |
 
 `connectionStatus` is `0` (not connected), `1` (connected) or `2` (connecting). It says `2` only while the credentials sent to `/api/connect` are tried: the automatic retries of the saved network stay `0`, so a setup page that polls after a failure reads it as a failure, and the gadgets' screens don't flicker between "connecting" and "setup hotspot".
 
@@ -192,6 +193,11 @@ Every gizmo answers its API the same way, so any UI can talk to any device:
 - On the local network, only requests under the device's own name or address are accepted (its IP, `<hostname>` or `<hostname>.local`, and the name mDNS gives it when another device has that one already, like `<hostname>-2.local`), so a website can't point its own name at the device to get around the origin check (DNS rebinding). The error is `host_not_allowed`.
 - Through the open setup hotspot, which anyone nearby can join, only the Wi-Fi setup answers: `/api/networks`, `/api/connect`, `/api/check-connection` and `/api/device`. Everything else gets `setup_hotspot_only`, whichever address of the device it is sent to.
 - Request bodies are limited to 2 KB, also with chunked encoding.
+- A route that reads a JSON body passes `gizmo::handleMissingBody` as its request handler, so a request without a body (or with a form) gets `invalid_json` like any other mistake, instead of an answer that isn't JSON:
+
+  ```cpp
+  server.on("/api/settings", HTTP_POST, gizmo::handleMissingBody, nullptr, handleSettingsBody);
+  ```
 
 Every endpoint calls `gizmo::ensureCorsAllowed(request)` first, which applies all of these, so a project's own routes get them too.
 
@@ -267,12 +273,12 @@ The web apps of the OpenGizmo projects share their Wi-Fi setup, error page, dash
 
 - The pages `/wifi` and `/ap-setup` (the setup page of the hotspot), the network picker, the error page and the `dashboard` layout.
 - Every page in the static build in every language (`/it/wifi` next to `/wifi`), also the pages an app lists in its `nitro.prerender.routes`, and the `lang` attribute of the document in the current language.
-- `<GizmoDeviceCard />` for the device page: name, firmware, uptime, free memory, saved network, address and signal from `GET /api/device`, as the groups Device, Network and Actions, with **Restart** and **Forget network** behind a confirmation. The destructive rows come last: an app adds its own (for example "Reset saved settings") in the `danger-rows` slot, as `<ListRow danger action />` rows, and they stay even when the device can't be read. Long values (host name, network name) wrap instead of being cut.
+- `<GizmoDeviceCard />` for the device page: name, firmware, uptime, free memory, saved network, address and signal from `GET /api/device`, as the groups Device, Network and Actions, with **Restart** and **Forget network** behind a confirmation. The destructive rows come last: an app adds its own (for example "Reset saved settings") in the `danger-rows` slot, as `<ListRow danger action />` rows, and they stay even when the device can't be read. A device that doesn't come back after a restart shows as one that can't be read, with a button to try again. Long values (host name, network name) wrap instead of being cut.
 - The page layout of KrowdCall, so every page looks the same: `<GizmoPage :title>` is the centered column with the title (`hide-title` keeps the h1 for screen readers only, for pages that open with a main card), and the content is `ListGroup`s of `ListRow`s with a short title, a help text in `hint`, and the main button full width under its group. Inside a group:
   - A value row (host name, network name, any long value) is a `<ListRow :label :value :icon wrap-value />`: the value wraps instead of being cut with "...".
   - A slider row is a `<ListRow :label :icon :value>` with the library `<Slider>` in its default slot: the label and the current value (`value`) are on the first line, the slider under them at full width.
   - A text field row is a `<ListRow :label :icon label-for>` with the library `<Input>` in its default slot (give the input the id that `label-for` points to); the help text goes in the `hint` of the group.
-- `fetchEsp()` (the device address comes from `runtimeConfig.public.espBaseUrl`), the Wi-Fi and device calls, and `handleBackendErrors()`, which turns an `errorId` into a translated message. A successful answer that isn't JSON fails with a readable message instead of reading as an empty answer (a call with a `responseType`, like the camera's snapshot, is left alone), and `readData(response)` returns the `data` of an answer, or fails with the same message when it isn't an object: use it instead of `response.data || {}`. The Wi-Fi state lives in the layer's own `useGizmoStore()`, never in the store of an app.
+- `fetchEsp()` (the device address comes from `runtimeConfig.public.espBaseUrl`), the Wi-Fi and device calls, and `handleBackendErrors()`, which turns an `errorId` into a translated message, and says that the device isn't answering when nothing answered. A request gives up after 10 seconds: a slower route passes its own `timeout`. A successful answer that isn't JSON fails with a readable message instead of reading as an empty answer (a call with a `responseType`, like the camera's snapshot, is left alone), and `readData(response)` returns the `data` of an answer, or fails with the same message when it isn't an object: use it instead of `response.data || {}`. The Wi-Fi state lives in the layer's own `useGizmoStore()`, never in the store of an app.
 - English and Italian strings under the `gizmo` key, merged with the strings of the app. The layer has no picker of its own: an app picks one option of a list with the library `OptionPickerDialog` (`@brumaombra/ui-vintage/option-picker-dialog`) opened from a `<ListRow action :value>`, and passes its flags or logos in the `icon` slot.
 - Mock routes for the dev server (`/api/networks`, `/api/connect`, `/api/check-connection`, `/api/device`, `/api/restart`, `/api/forget-wifi`) that answer like the firmware, in `web/server/utils/gizmo-mock.js`.
 

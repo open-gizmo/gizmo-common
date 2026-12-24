@@ -83,6 +83,30 @@ void test_failed_scan_can_be_asked_again() {
 	TEST_ASSERT_TRUE(gizmo::stepWifiScan(scan, 2000, false));
 }
 
+// The Wi-Fi can refuse a scan right after a connection attempt was stopped for it: try again in a moment, but not forever
+void test_refused_scan_is_tried_again() {
+	gizmo::requestWifiScan(scan);
+	TEST_ASSERT_TRUE(gizmo::stepWifiScan(scan, 1000, false));
+	gizmo::postponeWifiScan(scan);
+	TEST_ASSERT_TRUE(gizmo::isWifiScanPending(scan));
+	TEST_ASSERT_FALSE(gizmo::stepWifiScan(scan, 1000 + gizmo::WIFI_SCAN_RETRY_INTERVAL_MS - 1, false));
+	uint32_t now = 1000;
+
+	// Refuse every start up to the last one
+	for (int start = 2; start <= gizmo::WIFI_SCAN_MAX_STARTS; start++) {
+		now += gizmo::WIFI_SCAN_RETRY_INTERVAL_MS;
+		TEST_ASSERT_TRUE(gizmo::stepWifiScan(scan, now, false));
+		gizmo::postponeWifiScan(scan);
+	}
+	assertPhase(WifiScanPhase::Failed);
+
+	// The next scan starts right away, with all its tries
+	gizmo::requestWifiScan(scan);
+	TEST_ASSERT_TRUE(gizmo::stepWifiScan(scan, now + 1, false));
+	gizmo::postponeWifiScan(scan);
+	assertPhase(WifiScanPhase::Waiting);
+}
+
 // A scan that never said it ended used to block every scan until a restart
 void test_scan_times_out() {
 	gizmo::requestWifiScan(scan);
@@ -141,6 +165,7 @@ int main() {
 	RUN_TEST(test_scan_runs_once_asked);
 	RUN_TEST(test_scan_waits_for_a_connection_attempt);
 	RUN_TEST(test_failed_scan_can_be_asked_again);
+	RUN_TEST(test_refused_scan_is_tried_again);
 	RUN_TEST(test_scan_times_out);
 
 	// The networks

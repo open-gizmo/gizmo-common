@@ -45,30 +45,37 @@ namespace {
 	volatile bool accessPointEnabled = false;
 	std::atomic<bool> isSetupAnswered(false); // The setup page was told that the connection works, so the hotspot can close
 
-	// Connection state (used by the main loop only): the connection itself is a state machine in wifi_connection.*, with its timeouts
-	struct WifiRuntimeState {
-		bool mdnsActive = false;
-		uint32_t mdnsNameReadAt = 0; // When the mDNS name was last read
-		gizmo::WifiConnection connection;
-	};
-
-	// Create the connection state instance
-	WifiRuntimeState wifiState;
-
 	// A network name and password
 	struct WifiCredentials {
 		char ssid[gizmo::WIFI_SSID_SIZE] = "";
 		char password[gizmo::WIFI_PASSWORD_SIZE] = "";
 	};
 
+	// Connection state (used by the main loop only): the connection itself is a state machine in wifi_connection.*, with its timeouts
+	struct WifiRuntimeState {
+		bool mdnsActive = false;
+		uint32_t mdnsNameReadAt = 0; // When the mDNS name was last read
+		gizmo::WifiConnection connection;
+		WifiCredentials attemptCredentials; // What the current attempt uses (newer ones can arrive from the web app meanwhile)
+	};
+
+	// Create the connection state instance
+	WifiRuntimeState wifiState;
+
 	// Saved credentials (RAM copy of NVS) and new ones from the web server, kept apart until they work
 	WifiCredentials savedCredentials;
 	WifiCredentials pendingCredentials;
 	bool hasPendingCredentials = false;
-	bool isAttemptRequested = false;
+
+	// Requests of the web server for the main loop
+	gizmo::DelayedRequest connectionRequest;
+	bool isScanHeld = false; // The retries of the saved network are paused, so the radio can scan
+	uint32_t scanRequestedAt = 0;
+
+	// Guards the credentials, the requests and the mDNS name
 	portMUX_TYPE credentialsMux = portMUX_INITIALIZER_UNLOCKED;
 
-	// mDNS name the device answers on now, empty while mDNS is off (read by the web server task, guarded by credentialsMux)
+	// mDNS name the device answers on now, empty while mDNS is off (read by the web server task)
 	char activeHostname[MDNS_NAME_BUF_LEN] = "";
 
 	// DNS server that answers every name with the hotspot address (created on first use, so projects that don't use the Wi-Fi setup don't pay for it)
@@ -115,34 +122,41 @@ namespace {
 	}
 
 	// Copy the credentials to try next: the pending ones if any, otherwise the saved ones
-	bool readCredentialsToTry(WifiCredentials &credentials) {
+	void readCredentialsToTry(WifiCredentials &credentials) {
 		portENTER_CRITICAL(&credentialsMux);
-		const bool isNew = hasPendingCredentials;
-		credentials = isNew ? pendingCredentials : savedCredentials;
+		credentials = hasPendingCredentials ? pendingCredentials : savedCredentials;
 		portEXIT_CRITICAL(&credentialsMux);
-		return isNew;
 	}
 
-	// Take the pending credentials once their attempt is over, unless a newer request just replaced them (those are still to be tried)
-	bool takePendingCredentials(WifiCredentials &credentials) {
+	// Forget the pending credentials once their attempt is over, unless newer ones arrived meanwhile (those are still to be tried): false if the network was forgotten during the attempt, so it must not be saved
+	bool finishPendingCredentials() {
 		portENTER_CRITICAL(&credentialsMux);
-		const bool isOver = hasPendingCredentials && !isAttemptRequested;
-		if (isOver) {
-			credentials = pendingCredentials;
+		const bool isStillWanted = hasPendingCredentials;
+		if (!connectionRequest.isPending) {
 			pendingCredentials = WifiCredentials();
 			hasPendingCredentials = false;
 		}
 		portEXIT_CRITICAL(&credentialsMux);
-		return isOver;
+		return isStillWanted;
 	}
 
-	// Check and clear a connection request from the web server
+	// Check and clear a connection request from the web server, once its answer had the time to leave (the time is read under the lock, so it can't be older than the request)
 	bool takeConnectionRequest() {
 		portENTER_CRITICAL(&credentialsMux);
-		const bool isRequested = isAttemptRequested;
-		isAttemptRequested = false;
+		const bool isDue = gizmo::isRequestDue(connectionRequest, millis(), gizmo::CONNECT_ANSWER_DELAY_MS);
+		if (isDue) {
+			connectionRequest.isPending = false;
+		}
 		portEXIT_CRITICAL(&credentialsMux);
-		return isRequested;
+		return isDue;
+	}
+
+	// Check whether a connection request is still waiting for its answer to leave
+	bool isConnectionRequestWaiting() {
+		portENTER_CRITICAL(&credentialsMux);
+		const bool isWaiting = connectionRequest.isPending;
+		portEXIT_CRITICAL(&credentialsMux);
+		return isWaiting;
 	}
 
 	// Check whether a network is saved
@@ -160,7 +174,8 @@ namespace {
 		gizmo::copyString(pendingCredentials.ssid, ssid, sizeof(pendingCredentials.ssid));
 		gizmo::copyString(pendingCredentials.password, password, sizeof(pendingCredentials.password));
 		hasPendingCredentials = true;
-		isAttemptRequested = true;
+		gizmo::requestLater(connectionRequest, millis());
+		isScanHeld = false; // A network is picked: if it doesn't work, the device goes back to the saved one without waiting for the end of the pause
 
 		// Report the attempt as in progress right away (under the lock, so the main loop can't report an older status meanwhile)
 		wifiStatus = gizmo::WifiStatus::Connecting;
@@ -178,8 +193,27 @@ namespace {
 	// Publish the status for the web app: Connecting while a request waits for the main loop, otherwise the state of the connection
 	void publishWifiStatus() {
 		portENTER_CRITICAL(&credentialsMux);
-		wifiStatus = isAttemptRequested ? gizmo::WifiStatus::Connecting : gizmo::getWifiConnectionStatus(wifiState.connection);
+		wifiStatus = connectionRequest.isPending ? gizmo::WifiStatus::Connecting : gizmo::getWifiConnectionStatus(wifiState.connection);
 		portEXIT_CRITICAL(&credentialsMux);
+	}
+
+	// Pause the retries of the saved network for a while, from the last request of the networks (called from the web server task)
+	void holdRetriesForScan() {
+		portENTER_CRITICAL(&credentialsMux);
+		scanRequestedAt = millis();
+		isScanHeld = true;
+		portEXIT_CRITICAL(&credentialsMux);
+	}
+
+	// Check whether the retries are paused for a scan, and end the pause when its time is over
+	bool isScanWanted() {
+		portENTER_CRITICAL(&credentialsMux);
+		if (isScanHeld && millis() - scanRequestedAt >= gizmo::SCAN_HOLD_MS) {
+			isScanHeld = false;
+		}
+		const bool isHeld = isScanHeld;
+		portEXIT_CRITICAL(&credentialsMux);
+		return isHeld;
 	}
 
 	/******************************** mDNS and hotspot ********************************/
@@ -282,7 +316,7 @@ namespace {
 
 	// Start a connection attempt with the pending credentials, or the saved ones (disconnecting is asynchronous, so the old link can linger: the state machine waits for it to drop)
 	void beginConnectionAttempt() {
-		WifiCredentials credentials;
+		WifiCredentials &credentials = wifiState.attemptCredentials;
 		readCredentialsToTry(credentials);
 
 		// If the SSID is empty, there is nothing to try (the attempt times out and the hotspot stays on)
@@ -294,20 +328,17 @@ namespace {
 		gizmo::printLogfln("Connecting to Wi-Fi SSID: %s", credentials.ssid);
 	}
 
-	// Save the new credentials that just worked
+	// Save the new credentials that just worked (the ones of the attempt: the pending ones may be newer, and not tried yet)
 	void saveNewCredentials() {
-		WifiCredentials credentials;
-		if (takePendingCredentials(credentials)) {
-			saveWorkingCredentials(credentials);
+		if (finishPendingCredentials()) {
+			saveWorkingCredentials(wifiState.attemptCredentials);
 		}
 	}
 
 	// Drop the new credentials that didn't work
 	void dropNewCredentials() {
-		WifiCredentials credentials;
-		if (takePendingCredentials(credentials)) {
-			gizmo::printLogln("The new Wi-Fi credentials didn't work, falling back to the saved ones");
-		}
+		finishPendingCredentials();
+		gizmo::printLogln("The new Wi-Fi credentials didn't work");
 	}
 
 	/******************************** Network scan ********************************/
@@ -376,10 +407,10 @@ namespace {
 			return;
 		}
 
-		// The scan didn't start
-		gizmo::printLogln("Failed to start the Wi-Fi scan");
+		// The scan didn't start (the Wi-Fi can still be busy ending a connection attempt): try again in a moment
+		gizmo::printLogln("The Wi-Fi scan didn't start");
 		xSemaphoreTake(networksMutex, portMAX_DELAY);
-		gizmo::finishWifiScan(wifiScan, false);
+		gizmo::postponeWifiScan(wifiScan);
 		xSemaphoreGive(networksMutex);
 	}
 
@@ -446,6 +477,9 @@ namespace {
 			if (!gizmo::ensureCorsAllowed(request)) {
 				return;
 			}
+
+			// Someone is picking a network: pause the retries of the saved one, since the radio can't scan while it connects
+			holdRetriesForScan();
 
 			// Ask for a scan (the main loop starts it), unless the web app only waits for the one it asked
 			const AsyncWebParameter *scanParameter = request->getParam("scan");
@@ -625,16 +659,24 @@ namespace gizmo {
 		inputs.now = millis();
 		inputs.isLinkUp = WiFi.status() == WL_CONNECTED;
 		inputs.isAttemptRequested = takeConnectionRequest();
+		inputs.isAttemptWaiting = isConnectionRequestWaiting();
 		inputs.hasNewCredentials = hasNewCredentials();
 		inputs.hasSavedCredentials = hasSavedCredentials();
 		inputs.isAccessPointOn = accessPointEnabled;
 		inputs.isSetupAnswered = isSetupAnswered.exchange(false);
 		inputs.isScanPending = isNetworkScanPending();
+		inputs.isScanWanted = isScanWanted();
 		const gizmo::WifiConnectionActions actions = gizmo::stepWifiConnection(wifiState.connection, inputs);
 
 		// Stop mDNS while the network is down or changing
 		if (actions.stopMdns) {
 			stopMdns();
+		}
+
+		// Someone wants to scan: stop the retry of the saved network, which keeps the radio busy
+		if (actions.stopAttempt) {
+			WiFi.disconnect();
+			gizmo::printLogln("Pausing the Wi-Fi retries for the network scan");
 		}
 
 		// An attempt timed out: drop new credentials that didn't work (the next attempt goes back to the saved network)
@@ -728,6 +770,7 @@ namespace gizmo {
 		savedCredentials = WifiCredentials();
 		pendingCredentials = WifiCredentials();
 		hasPendingCredentials = false;
+		connectionRequest.isPending = false;
 		portEXIT_CRITICAL(&credentialsMux);
 		return isCleared;
 	}

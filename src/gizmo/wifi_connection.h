@@ -9,6 +9,8 @@ namespace gizmo {
 	constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 12500; // How long an attempt may take before it counts as failed
 	constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000; // Wait after a failed attempt before trying the saved network again
 	constexpr uint32_t ACCESS_POINT_SHUTDOWN_DELAY_MS = 120000; // Keep the hotspot for 2 minutes after reconnecting (so a phone in the setup flow sees the result)
+	constexpr uint32_t CONNECT_ANSWER_DELAY_MS = 500; // Wait a moment before leaving the current network for a new one, so the answer to the request reaches the phone
+	constexpr uint32_t SCAN_HOLD_MS = 60000; // How long the retries of the saved network pause after someone on the hotspot asked for the networks (the radio can't scan while it connects)
 	constexpr uint32_t SETUP_ANSWER_DELAY_MS = 5000; // Keep the hotspot for 5 seconds after telling the setup page that the connection works (so the answer reaches the phone, or its next poll does)
 
 	// Wi-Fi connection status (the values are part of the web API)
@@ -38,16 +40,24 @@ namespace gizmo {
 		uint32_t accessPointClosingSince = 0;
 	};
 
+	// Something the web app asked for that must wait a moment: its answer has to leave before the network changes under it
+	struct DelayedRequest {
+		bool isPending = false;
+		uint32_t requestedAt = 0;
+	};
+
 	// What the Wi-Fi reports on this loop iteration
 	struct WifiConnectionInputs {
 		uint32_t now;
 		bool isLinkUp; // The station is connected
 		bool isAttemptRequested; // The web app sent new credentials to try
+		bool isAttemptWaiting; // The web app sent new credentials, and its answer is still leaving
 		bool hasNewCredentials; // Credentials from the web app are waiting to be tried or saved
 		bool hasSavedCredentials;
 		bool isAccessPointOn;
 		bool isSetupAnswered; // The setup page was just told that the connection works
 		bool isScanPending; // A network scan is waiting or running (an attempt would cut it off)
+		bool isScanWanted; // Someone is picking a network: the page asked for the list a moment ago
 	};
 
 	// What the Wi-Fi code must do after a step, in this order
@@ -61,10 +71,17 @@ namespace gizmo {
 		bool startMdns = false;
 		bool hasConnected = false; // An attempt just worked
 		bool hasFailed = false; // An attempt just timed out: disconnect it
+		bool stopAttempt = false; // Someone wants to scan: disconnect the retry of the saved network, which keeps the radio busy
 	};
 
 	// Move the connection on by one loop iteration, and say what to do
 	WifiConnectionActions stepWifiConnection(WifiConnection &connection, const WifiConnectionInputs &inputs);
+
+	// Ask for something that waits a moment (asking again doesn't make it wait longer)
+	void requestLater(DelayedRequest &request, uint32_t now);
+
+	// Check whether a request has waited long enough
+	bool isRequestDue(const DelayedRequest &request, uint32_t now, uint32_t delay);
 
 	// Check whether an attempt is under way
 	bool isWifiAttemptInProgress(const WifiConnection &connection);

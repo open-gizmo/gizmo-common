@@ -29,7 +29,7 @@ const fail = (status, errorId) => ({ status, body: { errorId, errorMessage: erro
 // Run an action to its end without waiting for the real time, and return its result or its error
 const runAction = async action => {
     const outcome = action().then(value => ({ value }), error => ({ error }));
-    await vi.advanceTimersByTimeAsync(60000);
+    await vi.advanceTimersByTimeAsync(90000);
     return await outcome;
 };
 
@@ -77,7 +77,7 @@ describe('connectToWiFi', () => {
     it('says where to look for a device that stopped answering', async () => {
         answers = [connecting, 'unreachable'];
         const { error } = await runAction(() => connectToWiFi('Home', 'secret'));
-        expect(error.message).toContain('The device stopped answering');
+        expect(error.message).toContain('The app lost the device while it was connecting');
     });
 
     // A device that answers but never finishes is another problem

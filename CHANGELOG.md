@@ -4,20 +4,24 @@ What changed in each release. New notes go under **Unreleased** while the work i
 
 ## Unreleased
 
-- **Security fix, update every gadget:** a request body sent with chunked encoding was written past the end of its buffer. Anyone on the same network, or on the open setup hotspot, could crash the device that way, or worse. Bodies are now kept within their buffer and the 2 KB limit, whatever length the request announces.
-- The setup page sees that the connection worked: the hotspot now closes 5 seconds after telling it, instead of right away, when the answer often got lost.
+- **Security fix, update every gadget:** a request body sent with chunked encoding was written past the end of its buffer. Anyone on the same network, or on the open setup hotspot, could crash the device that way, or worse. Bodies are now kept within their buffer and the 2 KB limit, whatever length the request announces. Gadgets have nothing to change besides the version.
+- The setup page sees that the connection worked: the hotspot now closes 5 seconds after telling it, instead of right away, when the answer often got lost. Changing network from the local network waits half a second for the same reason.
+- Setting up a device whose saved network is gone (a new house, a new router) works at the first try: the constant retries of the saved network kept the scan from working, exactly when it was needed. They now pause for a minute while someone looks for a network on the hotspot.
+- Wi-Fi credentials sent while another attempt was ending could be lost, or saved without being tried.
 - Opening the Wi-Fi page of a connected device no longer makes its next setup hotspot close as soon as it opens.
 - Through the setup hotspot, only the Wi-Fi setup answers, also when the request is sent to the address the device has on the local network.
-- Network scan: a mesh or a repeater shows as one network, not one per access point; "Scan again" shows the networks of the new scan, not of the one before; a scan asked while the device tries its saved network waits, instead of failing; and a scan that never ends no longer blocks the next ones.
+- Network scan: a mesh or a repeater shows as one network, not one per access point; "Scan again" shows the networks of the new scan, not of the one before; a scan that fails keeps the networks already found; and a scan that never ends no longer blocks the next ones.
 - `GET /api/networks` also answers `isScanning`, and `GET /api/networks?scan=0` reads the networks without starting a scan. The web layer's `getNetworks()` waits for the results by itself. A gadget with its own setup page has nothing to change, but can poll the same way.
-- Web layer: the setup no longer stops with an error when the phone loses the hotspot for a moment (it changes channel to follow the new network): it keeps asking for 45 seconds, then says where to find the device. A failed switch to another network is reported as failed, also when the device could not answer meanwhile.
-- Web layer: a device that doesn't answer gets a readable message ("The device isn't answering...") instead of the browser's technical one, and requests stop waiting after 5 seconds.
+- Web layer: the setup no longer stops with an error when the phone loses the hotspot for a moment (it changes channel to follow the new network): it keeps asking for a minute, then explains how to tell if it worked. A failed switch to another network is reported as failed, also when the device could not answer meanwhile.
+- Web layer: a device that doesn't answer gets a readable message ("The device isn't answering...") instead of the browser's technical one, and requests give up after 10 seconds. A gadget with a slower route passes its own `timeout` to `fetchEsp()` (calls with a `responseType` have no limit, as before).
+- Web layer: a device that doesn't come back after a restart shows "Couldn't read the device" with a button to try again, not its old details.
 - Web layer: the Italian pages are part of the firmware, so reloading or bookmarking one no longer gets a "not found" answer from the device, and the setup page stays in Italian when it is reloaded. An app has nothing to add: the layer puts every page of `nitro.prerender.routes` in the build in both languages (about 1 KB each).
 - Web layer: the Wi-Fi page says "Not connected" only when the device says so, not while it is still reading the device or can't read it, and the pages tell screen readers their language.
 - Two devices with the same name on one network both work: the second one answers on `<hostname>-2.local`, and its page shows that name (it refused every request under it). `gizmo::getActiveHostname()` returns the name in use.
 - The uptime on the device page no longer starts again from zero after 49 days.
 - Forgetting the network also erases the copy of the password that the Wi-Fi driver keeps in flash.
 - `formatNumber()` no longer shows a wrong number for very large values with many decimals.
+- New `gizmo::handleMissingBody`: pass it as the request handler of a route that reads a JSON body, in place of an empty function, and a request without a body gets a 400 `invalid_json` instead of a plain text 501. The Wi-Fi setup already uses it.
 - Mock device: `scanNetworks()` now takes `{ state, isWaiting }` and returns `{ isScanning, networks }`, like the firmware. Only a gadget whose tests call it has something to change.
 
 ## v2.7.1 - 2026-11-25

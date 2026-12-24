@@ -9,12 +9,14 @@ namespace gizmo {
 			return;
 		}
 		scan.phase = WifiScanPhase::Waiting;
+		scan.refusedStarts = 0;
 	}
 
 	// Move the scan on by one loop iteration: true when it must start now
 	bool stepWifiScan(WifiScan &scan, uint32_t now, bool isAttemptInProgress) {
-		// Start the scan once no connection attempt is in the way
-		if (scan.phase == WifiScanPhase::Waiting && !isAttemptInProgress) {
+		// Start the scan once no connection attempt is in the way (a refused one waits a moment first)
+		const bool isStartDue = scan.refusedStarts == 0 || now - scan.startedAt >= WIFI_SCAN_RETRY_INTERVAL_MS;
+		if (scan.phase == WifiScanPhase::Waiting && !isAttemptInProgress && isStartDue) {
 			scan.phase = WifiScanPhase::Running;
 			scan.startedAt = now;
 			return true;
@@ -25,6 +27,15 @@ namespace gizmo {
 			scan.phase = WifiScanPhase::Failed;
 		}
 		return false;
+	}
+
+	// The Wi-Fi refused to start the scan: try again in a moment, a few times
+	void postponeWifiScan(WifiScan &scan) {
+		if (scan.phase != WifiScanPhase::Running) {
+			return;
+		}
+		scan.refusedStarts += 1;
+		scan.phase = scan.refusedStarts < WIFI_SCAN_MAX_STARTS ? WifiScanPhase::Waiting : WifiScanPhase::Failed;
 	}
 
 	// The running scan ended: true if it was still expected

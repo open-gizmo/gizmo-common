@@ -86,12 +86,14 @@ const checkDevice = async () => {
         isRestarting.value = false;
         return;
     } catch {
-        // The device is still starting: check again, unless it is time to give up or the page was left meanwhile
+        // The device is still starting: check again, unless the page was left meanwhile or it is time to give up (the old details would look like a device that is back)
         if (isUnmounted) return;
         if (checkCount < MAX_CHECKS) {
             checkTimer = setTimeout(checkDevice, CHECK_INTERVAL);
         } else {
             isRestarting.value = false;
+            gizmoStore.value.device = null;
+            gizmoStore.value.isDeviceLoadFailed = true;
         }
     }
 };

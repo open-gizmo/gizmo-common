@@ -1,4 +1,4 @@
-import { delay, translate } from './useGizmoUtils.js';
+import { delay, getErrorPayload, translate } from './useGizmoUtils.js';
 
 // Wi-Fi connection status codes returned by the device
 const connectionStatus = Object.freeze({
@@ -7,10 +7,11 @@ const connectionStatus = Object.freeze({
     WIFI_KO: 0
 });
 
-const REQUEST_TIMEOUT = 5000; // Milliseconds before a request counts as lost (a phone that leaves the hotspot for a moment gets no answer at all)
+const REQUEST_TIMEOUT = 10000; // Milliseconds before a request gives up (the device answers in well under a second, so a longer silence means it's gone)
+const POLL_REQUEST_TIMEOUT = 5000; // Milliseconds before a poll counts as lost, and the next one asks again (a phone that leaves the hotspot for a moment gets no answer at all)
 const POLL_INTERVAL = 1000; // Milliseconds between two polls of the device
 const SCAN_TIMEOUT = 25000; // Milliseconds for a Wi-Fi scan (about 4 seconds, after up to 13 while the device tries its saved network)
-const CONNECTION_TIMEOUT = 45000; // Milliseconds for a Wi-Fi connection attempt (13 seconds on the device, and time for the phone to find the hotspot again)
+const CONNECTION_TIMEOUT = 60000; // Milliseconds for a Wi-Fi connection attempt (13 seconds on the device, and time for the phone to find the hotspot again)
 
 // Refuse a successful answer that isn't JSON: ofetch's parser never fails, it hands back the raw text, which then read as an empty answer (an error status is left to ofetch, so the error keeps its status for handleBackendErrors)
 const refuseNonJsonAnswer = ({ response }) => {
@@ -36,12 +37,12 @@ export const fetchEsp = (path, options = {}) => {
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const resolvedUrl = normalizedBaseUrl ? `${normalizedBaseUrl}${normalizedPath}` : normalizedPath;
 
-    // Answers must be JSON, unless the caller asks for another type (the camera's snapshot is a blob); the caller's own onResponse hooks still run, after this check
+    // Answers must be JSON, unless the caller asks for another type (the camera's snapshot is a blob, and takes its time); the caller's own onResponse hooks still run, after this check
     if (options.responseType) {
         return $fetch(resolvedUrl, options);
     }
     const onResponse = [refuseNonJsonAnswer, ...[options.onResponse ?? []].flat()];
-    return $fetch(resolvedUrl, { ...options, onResponse });
+    return $fetch(resolvedUrl, { timeout: REQUEST_TIMEOUT, ...options, onResponse });
 };
 
 // Read a route of the device until its answer is ready: only an error of the device itself ends the wait, anything else is asked again (the hotspot follows the channel of the new network, so the phone loses it for a moment, and the network it falls back to can answer in the place of the device)
@@ -58,7 +59,7 @@ const pollDevice = async ({ request, isReady, timeout, timeoutMessageKey, noAnsw
             wasAnswered = true;
             if (isReady(data)) return data;
         } catch (error) {
-            if (error?.data?.errorId) throw error;
+            if (getErrorPayload(error)?.errorId) throw error;
             wasAnswered = false;
         }
     }
@@ -72,7 +73,7 @@ const readNetworks = async ({ isWaiting = false } = {}) => {
     const response = await fetchEsp('/api/networks', {
         query: isWaiting ? { scan: 0 } : {},
         retry: 0,
-        timeout: REQUEST_TIMEOUT
+        timeout: POLL_REQUEST_TIMEOUT
     });
     return readData(response);
 };
@@ -94,23 +95,23 @@ export const getNetworks = async () => {
 
 // Fetch the details of the device: name, firmware, uptime, memory, saved network, address and signal
 export const getDevice = async () => {
-    const response = await fetchEsp('/api/device', { retry: 0, timeout: REQUEST_TIMEOUT });
+    const response = await fetchEsp('/api/device', { retry: 0, timeout: POLL_REQUEST_TIMEOUT });
     return readData(response);
 };
 
 // Ask the device to restart (it answers first, and restarts about a second later)
 export const restartDevice = async () => {
-    await fetchEsp('/api/restart', { method: 'POST', timeout: REQUEST_TIMEOUT });
+    await fetchEsp('/api/restart', { method: 'POST' });
 };
 
 // Ask the device to forget the saved network (it answers first, then restarts into its setup hotspot)
 export const forgetWifi = async () => {
-    await fetchEsp('/api/forget-wifi', { method: 'POST', timeout: REQUEST_TIMEOUT });
+    await fetchEsp('/api/forget-wifi', { method: 'POST' });
 };
 
 // Read the status of the Wi-Fi connection attempt
 const readConnection = async () => {
-    const response = await fetchEsp('/api/check-connection', { retry: 0, timeout: REQUEST_TIMEOUT });
+    const response = await fetchEsp('/api/check-connection', { retry: 0, timeout: POLL_REQUEST_TIMEOUT });
     return readData(response);
 };
 
@@ -121,7 +122,7 @@ const waitForConnection = async ssid => {
         isReady: ({ connectionStatus: status }) => Number(status) !== connectionStatus.WIFI_TRY,
         timeout: CONNECTION_TIMEOUT,
         timeoutMessageKey: 'gizmo.api.wifiTimeout',
-        noAnswerMessageKey: 'gizmo.api.wifiNoAnswer'
+        noAnswerMessageKey: 'gizmo.api.wifiDeviceLost'
     });
 
     // Check how the attempt ended (on another network: it failed while the device could not answer, and the device went back to the saved one)
@@ -150,8 +151,7 @@ export const connectToWiFi = async (ssid, password) => {
             body: {
                 ssid,
                 password
-            },
-            timeout: REQUEST_TIMEOUT
+            }
         });
 
         // If the device is trying to connect, start polling for the result

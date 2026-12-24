@@ -74,6 +74,16 @@ namespace gizmo {
 		actions.stopMdns = true;
 		connection.isAccessPointClosing = false;
 
+		// Someone on the hotspot is picking a network: leave the radio free to scan, and try the saved network again later (never at boot: the hotspot opens only once the saved network failed)
+		const bool isTryingNewCredentials = connection.isAttemptWithNewCredentials || inputs.hasNewCredentials;
+		if (inputs.isScanWanted && inputs.isAccessPointOn && !isTryingNewCredentials) {
+			actions.stopAttempt = isWifiAttemptInProgress(connection);
+			connection.phase = WifiConnectionPhase::Idle;
+			connection.retryDelay = 0;
+			actions.startAccessPoint = true;
+			return actions;
+		}
+
 		// Poll the current attempt until it succeeds or times out (the elapsed time stays right across a millis() rollover)
 		if (isWifiAttemptInProgress(connection)) {
 			if (inputs.now - connection.attemptStartedAt >= WIFI_CONNECT_TIMEOUT_MS) {
@@ -91,13 +101,27 @@ namespace gizmo {
 		// The link dropped
 		connection.phase = WifiConnectionPhase::Idle;
 
-		// Retry the saved network when it's time and no scan is on, keeping the hotspot available meanwhile
-		if (inputs.hasSavedCredentials && !inputs.isScanPending && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
+		// Retry the saved network when it's time and no scan is on, keeping the hotspot available meanwhile (not while new credentials wait for their answer to leave: they are tried in a moment)
+		if (inputs.hasSavedCredentials && !inputs.isScanPending && !inputs.isAttemptWaiting && inputs.now - connection.retryWaitStartedAt >= connection.retryDelay) {
 			beginAttempt(connection, inputs, actions);
 			return actions;
 		}
 		actions.startAccessPoint = true;
 		return actions;
+	}
+
+	// Ask for something that waits a moment (asking again doesn't make it wait longer)
+	void requestLater(DelayedRequest &request, uint32_t now) {
+		if (request.isPending) {
+			return;
+		}
+		request.requestedAt = now;
+		request.isPending = true;
+	}
+
+	// Check whether a request has waited long enough (the elapsed time stays right across a millis() rollover)
+	bool isRequestDue(const DelayedRequest &request, uint32_t now, uint32_t delay) {
+		return request.isPending && now - request.requestedAt >= delay;
 	}
 
 	// Check whether an attempt is under way

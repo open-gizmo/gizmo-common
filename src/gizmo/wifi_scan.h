@@ -9,6 +9,9 @@
 namespace gizmo {
 	constexpr uint32_t WIFI_SCAN_TIMEOUT_MS = 15000; // How long a scan may take before it counts as failed (a full one takes about 4 seconds)
 
+	constexpr uint32_t WIFI_SCAN_RETRY_INTERVAL_MS = 500; // Wait before starting again a scan the Wi-Fi refused
+	constexpr uint8_t WIFI_SCAN_MAX_STARTS = 5; // How many times a scan may be refused before it counts as failed
+
 	// Where the scan is
 	enum class WifiScanPhase : uint8_t {
 		Idle, // No scan asked, or the last one is done
@@ -20,7 +23,8 @@ namespace gizmo {
 	// The scan (asked by the web server, started by the main loop, ended by the Wi-Fi events: guard it with a lock)
 	struct WifiScan {
 		WifiScanPhase phase = WifiScanPhase::Idle;
-		uint32_t startedAt = 0;
+		uint32_t startedAt = 0; // When it last started, or tried to
+		uint8_t refusedStarts = 0; // How many times the Wi-Fi refused to start it
 	};
 
 	// Ask for a scan (one that is already waiting or running counts as the one asked)
@@ -28,6 +32,9 @@ namespace gizmo {
 
 	// Move the scan on by one loop iteration: true when it must start now
 	bool stepWifiScan(WifiScan &scan, uint32_t now, bool isAttemptInProgress);
+
+	// The Wi-Fi refused to start the scan: it can still be busy ending a connection attempt, so try again in a moment, a few times
+	void postponeWifiScan(WifiScan &scan);
 
 	// The running scan ended: true if it was still expected (one that timed out is not)
 	bool finishWifiScan(WifiScan &scan, bool isSuccessful);
